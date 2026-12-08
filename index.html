@@ -8,6 +8,7 @@
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -101,6 +102,42 @@
         </button>
       </div>
       <div id="modalBody" class="p-4 overflow-y-auto space-y-3"></div>
+    </div>
+  </div>
+
+  <!-- Firebase Phone (+91) Login Overlay -->
+  <div id="authLockOverlay" class="hidden fixed inset-0 bg-blue-900 z-[70] flex items-center justify-center p-4">
+    <div class="bg-white w-full max-w-xs rounded-2xl p-5 shadow-2xl space-y-4">
+      <div class="text-center">
+        <div class="w-12 h-12 rounded-full bg-blue-100 text-blue-700 mx-auto flex items-center justify-center mb-2">
+          <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z"/></svg>
+        </div>
+        <h2 class="text-base font-extrabold text-slate-800">SV AGRI TECH</h2>
+        <p class="text-xs text-slate-500">Mobile Login (+91)</p>
+      </div>
+
+      <div id="authPhoneBox" class="space-y-2.5">
+        <div class="flex items-center border border-slate-300 rounded-xl overflow-hidden focus-within:border-blue-600">
+          <span class="px-3 py-2.5 bg-slate-100 text-slate-700 font-extrabold text-xs border-r border-slate-300">+91</span>
+          <input id="authPhoneInput" type="tel" inputmode="numeric" maxlength="10" placeholder="10-Digit Mobile Number" class="flex-1 px-3 py-2.5 text-xs font-bold outline-none" />
+        </div>
+        <div id="authOtpWrap" class="hidden space-y-2">
+          <input id="authOtpInput" type="tel" inputmode="numeric" maxlength="6" placeholder="Enter 6-Digit OTP (e.g. 003109)" class="w-full px-3 py-2.5 border border-blue-300 rounded-xl text-xs font-bold text-center tracking-widest outline-none focus:border-blue-600" />
+        </div>
+      </div>
+
+      <div id="authEmailBox" class="hidden space-y-2.5">
+        <input id="authEmailInput" type="email" placeholder="Email Address" class="w-full px-3 py-2.5 border border-slate-300 rounded-xl text-xs font-semibold outline-none focus:border-blue-600" />
+        <input id="authPassInput" type="password" placeholder="Password" class="w-full px-3 py-2.5 border border-slate-300 rounded-xl text-xs font-semibold outline-none focus:border-blue-600" />
+      </div>
+
+      <div id="authErrBox" class="hidden text-xs font-bold text-red-600 text-center"></div>
+      <div id="recaptchaContainer"></div>
+
+      <button id="authSendOtpBtn" type="button" class="w-full py-3 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-bold text-sm">SEND OTP</button>
+      <button id="authVerifyOtpBtn" type="button" class="hidden w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm">VERIFY &amp; SIGN IN</button>
+      <button id="authLoginBtn" type="button" class="hidden w-full py-3 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-bold text-sm">SIGN IN</button>
+      <button id="authSwitchModeBtn" type="button" class="w-full text-[11px] font-bold text-blue-700 underline text-center">Use Email Login instead</button>
     </div>
   </div>
 
@@ -340,39 +377,152 @@
           };
           if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
           const db = firebase.firestore();
+          const auth = firebase.auth();
           cloudDocRef = db.collection('sv_agri_tech').doc('main_store');
-          if (navigator.onLine) {
-            setCloudPill('Syncing...', 'bg-blue-900 text-white');
-            const hasLocal = !!localStorage.getItem(STORAGE_KEY);
-            const localUpdated = Number(localStorage.getItem(STORAGE_KEY + '_ts') || 0);
-            cloudDocRef.get().then((doc) => {
-              if (doc.exists && doc.data() && doc.data().payload) {
-                const cloudTs = Number(doc.data().updatedAt || 0);
-                if (!hasLocal || cloudTs > localUpdated) {
-                  try {
-                    const parsed = JSON.parse(doc.data().payload);
-                    if (parsed && parsed.settings && Array.isArray(parsed.items)) {
-                      state = parsed;
-                      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-                      localStorage.setItem(STORAGE_KEY + '_ts', String(cloudTs));
-                      setCloudPill('Synced', 'bg-emerald-500 text-white');
-                      render();
-                      return;
-                    }
-                  } catch (e) {}
+
+          const staffMap = {
+            '+919965633888': 'DHAMU',
+            '+919865633388': 'KANAGU',
+            '+919750633388': 'SENTHIL'
+          };
+          let confirmationResult = null;
+          let isEmailMode = false;
+
+          auth.onAuthStateChanged((user) => {
+            if (!user) {
+              document.getElementById('authLockOverlay').classList.remove('hidden');
+              setCloudPill('Locked', 'bg-slate-600 text-white');
+              return;
+            }
+            document.getElementById('authLockOverlay').classList.add('hidden');
+            const staffName = user.phoneNumber ? (staffMap[user.phoneNumber] || user.phoneNumber) : (user.email || 'Online');
+            const hdrSub = document.getElementById('headerSubtitle');
+            if (hdrSub) hdrSub.textContent = 'Non-GST • ' + staffName;
+            if (navigator.onLine) {
+              setCloudPill('Syncing...', 'bg-blue-900 text-white');
+              const hasLocal = !!localStorage.getItem(STORAGE_KEY);
+              const localUpdated = Number(localStorage.getItem(STORAGE_KEY + '_ts') || 0);
+              cloudDocRef.get().then((doc) => {
+                if (doc.exists && doc.data() && doc.data().payload) {
+                  const cloudTs = Number(doc.data().updatedAt || 0);
+                  if (!hasLocal || cloudTs > localUpdated) {
+                    try {
+                      const parsed = JSON.parse(doc.data().payload);
+                      if (parsed && parsed.settings && Array.isArray(parsed.items)) {
+                        state = parsed;
+                        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+                        localStorage.setItem(STORAGE_KEY + '_ts', String(cloudTs));
+                        setCloudPill('Synced', 'bg-emerald-500 text-white');
+                        render();
+                        return;
+                      }
+                    } catch (e) {}
+                  }
                 }
+                if (hasLocal) {
+                  pushToCloud(true);
+                } else {
+                  setCloudPill('Synced', 'bg-emerald-500 text-white');
+                }
+              }).catch(() => {
+                setCloudPill('Cloud Err', 'bg-red-500 text-white');
+              });
+            } else {
+              setCloudPill('Offline', 'bg-amber-500 text-white');
+            }
+          });
+
+          document.getElementById('authSwitchModeBtn').addEventListener('click', () => {
+            isEmailMode = !isEmailMode;
+            document.getElementById('authErrBox').classList.add('hidden');
+            if (isEmailMode) {
+              document.getElementById('authPhoneBox').classList.add('hidden');
+              document.getElementById('authSendOtpBtn').classList.add('hidden');
+              document.getElementById('authVerifyOtpBtn').classList.add('hidden');
+              document.getElementById('authEmailBox').classList.remove('hidden');
+              document.getElementById('authLoginBtn').classList.remove('hidden');
+              document.getElementById('authSwitchModeBtn').textContent = 'Use +91 Mobile Login instead';
+            } else {
+              document.getElementById('authEmailBox').classList.add('hidden');
+              document.getElementById('authLoginBtn').classList.add('hidden');
+              document.getElementById('authPhoneBox').classList.remove('hidden');
+              document.getElementById('authSendOtpBtn').classList.remove('hidden');
+              document.getElementById('authSwitchModeBtn').textContent = 'Use Email Login instead';
+            }
+          });
+
+          document.getElementById('authSendOtpBtn').addEventListener('click', () => {
+            const digits = document.getElementById('authPhoneInput').value.replace(/\D/g, '');
+            const errEl = document.getElementById('authErrBox');
+            if (digits.length !== 10) {
+              errEl.textContent = 'Enter 10-digit Mobile Number';
+              errEl.classList.remove('hidden');
+              return;
+            }
+            const fullPhone = '+91' + digits;
+            if (!staffMap[fullPhone]) {
+              errEl.textContent = 'Number not authorized for SV AGRI TECH';
+              errEl.classList.remove('hidden');
+              return;
+            }
+            errEl.classList.add('hidden');
+            try {
+              if (!window.recaptchaVerifier) {
+                window.recaptchaVerifier = new firebase.auth.RecaptchaVerifier('recaptchaContainer', { size: 'invisible' });
               }
-              if (hasLocal) {
-                pushToCloud(true);
-              } else {
-                setCloudPill('Synced', 'bg-emerald-500 text-white');
-              }
+              document.getElementById('authSendOtpBtn').textContent = 'SENDING...';
+              auth.signInWithPhoneNumber(fullPhone, window.recaptchaVerifier).then((res) => {
+                confirmationResult = res;
+                document.getElementById('authOtpWrap').classList.remove('hidden');
+                document.getElementById('authSendOtpBtn').classList.add('hidden');
+                document.getElementById('authVerifyOtpBtn').classList.remove('hidden');
+                document.getElementById('authOtpInput').focus();
+                showToast('OTP Sent to +91 ' + digits);
+              }).catch((err) => {
+                document.getElementById('authSendOtpBtn').textContent = 'SEND OTP';
+                errEl.textContent = err && err.message ? err.message : 'OTP Failed — check Authorized Domains';
+                errEl.classList.remove('hidden');
+              });
+            } catch (e) {
+              errEl.textContent = 'reCAPTCHA error — reload page';
+              errEl.classList.remove('hidden');
+            }
+          });
+
+          document.getElementById('authVerifyOtpBtn').addEventListener('click', () => {
+            const code = document.getElementById('authOtpInput').value.trim();
+            const errEl = document.getElementById('authErrBox');
+            if (!confirmationResult || code.length < 6) {
+              errEl.textContent = 'Enter 6-digit OTP';
+              errEl.classList.remove('hidden');
+              return;
+            }
+            errEl.classList.add('hidden');
+            confirmationResult.confirm(code).then(() => {
+              showToast('Signed In!');
             }).catch(() => {
-              setCloudPill('Cloud Err', 'bg-red-500 text-white');
+              errEl.textContent = 'Incorrect OTP! Try again.';
+              errEl.classList.remove('hidden');
             });
-          } else {
-            setCloudPill('Offline', 'bg-amber-500 text-white');
-          }
+          });
+
+          document.getElementById('authLoginBtn').addEventListener('click', () => {
+            const email = document.getElementById('authEmailInput').value.trim();
+            const pass = document.getElementById('authPassInput').value;
+            const errEl = document.getElementById('authErrBox');
+            if (!email || !pass) {
+              errEl.textContent = 'Enter Email and Password';
+              errEl.classList.remove('hidden');
+              return;
+            }
+            errEl.classList.add('hidden');
+            auth.signInWithEmailAndPassword(email, pass).then(() => {
+              showToast('Signed In!');
+            }).catch((err) => {
+              errEl.textContent = err && err.message ? err.message : 'Invalid Email or Password';
+              errEl.classList.remove('hidden');
+            });
+          });
         } catch (e) {
           setCloudPill('Local', 'bg-amber-500 text-white');
         }
@@ -2952,6 +3102,7 @@
                 <button id="setCloudPushBtn" type="button" class="py-2 rounded-lg bg-sky-600 text-white text-xs font-bold">Push to Cloud</button>
                 <button id="setCloudPullBtn" type="button" class="py-2 rounded-lg bg-emerald-600 text-white text-xs font-bold">Restore from Cloud</button>
               </div>
+              <button id="setCloudLogoutBtn" type="button" class="w-full py-1.5 rounded-lg bg-red-50 text-red-700 border border-red-200 text-xs font-bold">Sign Out (Cloud Logout)</button>
             </div>
 
             <div>
@@ -3026,6 +3177,12 @@
         }));
         document.getElementById('setCloudPushBtn').addEventListener('click', () => pushToCloud(false));
         document.getElementById('setCloudPullBtn').addEventListener('click', () => pullFromCloud());
+        document.getElementById('setCloudLogoutBtn').addEventListener('click', () => {
+          if (typeof firebase !== 'undefined' && firebase.auth) {
+            closeModal();
+            firebase.auth().signOut();
+          }
+        });
         document.getElementById('setRestoreFile').addEventListener('change', (e) => {
           const file = e.target.files[0];
           if (!file) return;
