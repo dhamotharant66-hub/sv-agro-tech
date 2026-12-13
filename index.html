@@ -649,6 +649,10 @@
             if (v.voucherType === 'PaymentIn') bal -= Number(v.amount) || 0;
             if (v.voucherType === 'PaymentOut') bal += Number(v.amount) || 0;
             if (v.voucherType === 'LabourWithdraw' && v.mode === 'PartyAdjust') bal -= Number(v.amount) || 0;
+            if (v.voucherType === 'PartyTransfer') bal -= Number(v.amount) || 0;
+          }
+          if (v.voucherType === 'PartyTransfer' && v.toPartyId === partyId) {
+            bal += Number(v.amount) || 0;
           }
         });
         return Math.round(bal * 100) / 100;
@@ -1689,7 +1693,8 @@
           if (!draftBill.partyId) { showToast('கஸ்டமரைத் தேர்ந்தெடுக்கவும்'); return; }
           const sp = draftBill.items.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.sellPrice) || 0), 0);
           const ch = Number(draftBill.labourOrServiceCharge) || 0;
-          const tot = Math.round((sp + ch) * 100) / 100;
+          const wr = Number(draftBill.wiringFittingCharge) || 0;
+          const tot = Math.round((sp + ch + wr) * 100) / 100;
           const ordRecord = {
             id: editingOrderId || uid('ord'),
             date: draftBill.date,
@@ -1934,6 +1939,7 @@
             motorInfo: ord.motorInfo,
             items: JSON.parse(JSON.stringify(ord.items)),
             labourOrServiceCharge: ord.labourCharge || 0,
+            wiringFittingCharge: ord.wiringCharge || 0,
             totalAmount: ord.totalAmount,
             totalCost: Math.round(cost * 100) / 100,
             cashPaid: ord.advanceCash || 0,
@@ -1955,6 +1961,7 @@
       // ---- VOUCHERS VIEW (EXPENSE, LOAN, PAYMENT IN/OUT) ----
       let editingVoucherId = null;
       let draftVoucherPartyId = '';
+      let draftVoucherToPartyId = '';
       let draftVoucherLoanType = 'LoanTaken';
       let draftVoucherPayType = 'PaymentIn';
       let draftVoucherLabourTarget = 'Self';
@@ -1966,6 +1973,7 @@
       function resetDraftVoucher() {
         editingVoucherId = null;
         draftVoucherPartyId = '';
+        draftVoucherToPartyId = '';
         draftVoucherLoanType = 'LoanTaken';
         draftVoucherPayType = 'PaymentIn';
         draftVoucherLabourTarget = 'Self';
@@ -2033,15 +2041,27 @@
                 </div>
               ` : ''}
             ` : `
-              <h3 class="font-bold text-sm text-slate-800">Payment In / Out</h3>
-              <select id="vchPayType" class="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-xs bg-white">
+              <h3 class="font-bold text-sm text-slate-800">Payment In / Out / Direct Transfer</h3>
+              <select id="vchPayType" class="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-xs bg-white font-semibold">
                 <option value="PaymentIn" ${draftVoucherPayType === 'PaymentIn' ? 'selected' : ''}>Payment-In (Received)</option>
                 <option value="PaymentOut" ${draftVoucherPayType === 'PaymentOut' ? 'selected' : ''}>Payment-Out (Paid)</option>
+                <option value="PartyTransfer" ${draftVoucherPayType === 'PartyTransfer' ? 'selected' : ''}>Direct Transfer (Party → Party)</option>
               </select>
+              ${draftVoucherPayType === 'PartyTransfer' ? `<div class="text-[11px] font-semibold text-slate-500">From Party (Credit / Given by)</div>` : ''}
               <button id="vchPayPartyPickBtn" type="button" class="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-xs bg-white text-left flex items-center justify-between">
                 <span class="${selParty ? 'font-bold text-slate-800' : 'text-slate-400'}">${selParty ? esc(selParty.name) + ' (Bal: ' + fmt(Math.abs(getPartyNetBalance(selParty.id))) + ' ' + (getPartyNetBalance(selParty.id) >= 0 ? 'Dr' : 'Cr') + ')' : 'Tap to search &amp; select Party...'}</span>
                 <span class="text-blue-600 font-bold">Search</span>
               </button>
+              ${draftVoucherPayType === 'PartyTransfer' ? (() => {
+                const toP = getPartyById(draftVoucherToPartyId);
+                return `
+                  <div class="text-[11px] font-semibold text-slate-500">To Party (Debit / Settled to)</div>
+                  <button id="vchPayToPartyPickBtn" type="button" class="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-xs bg-white text-left flex items-center justify-between">
+                    <span class="${toP ? 'font-bold text-slate-800' : 'text-slate-400'}">${toP ? esc(toP.name) + ' (Bal: ' + fmt(Math.abs(getPartyNetBalance(toP.id))) + ' ' + (getPartyNetBalance(toP.id) >= 0 ? 'Dr' : 'Cr') + ')' : 'Tap to search &amp; select To Party...'}</span>
+                    <span class="text-blue-600 font-bold">Search</span>
+                  </button>
+                `;
+              })() : ''}
             `}
 
             <div class="grid grid-cols-2 gap-2">
@@ -2051,10 +2071,12 @@
               </div>
               <div>
                 <label class="text-[11px] font-semibold text-slate-500">Mode</label>
-                <select id="vchMode" ${activeVoucherTab === 'Labour' && draftVoucherLabourTarget === 'PartyAdjust' ? 'disabled' : ''} class="w-full mt-0.5 px-2.5 py-2 border border-slate-300 rounded-lg text-xs bg-white font-semibold">
-                  <option value="Cash" ${draftVoucherMode === 'Cash' ? 'selected' : ''}>Cash</option>
-                  <option value="Bank" ${draftVoucherMode === 'Bank' ? 'selected' : ''}>Bank / UPI</option>
-                  ${activeVoucherTab === 'Expense' ? `<option value="FromWiring" ${draftVoucherMode === 'FromWiring' ? 'selected' : ''}>From Wiring &amp; Fitting (Bal: ${fmt(t.wiringAvailable)})</option>` : ''}
+                <select id="vchMode" ${(activeVoucherTab === 'Labour' && draftVoucherLabourTarget === 'PartyAdjust') || (activeVoucherTab === 'Pay' && draftVoucherPayType === 'PartyTransfer') ? 'disabled' : ''} class="w-full mt-0.5 px-2.5 py-2 border border-slate-300 rounded-lg text-xs bg-white font-semibold">
+                  ${activeVoucherTab === 'Pay' && draftVoucherPayType === 'PartyTransfer' ? `<option value="Direct" selected>Direct (No Cash/Bank)</option>` : `
+                    <option value="Cash" ${draftVoucherMode === 'Cash' ? 'selected' : ''}>Cash</option>
+                    <option value="Bank" ${draftVoucherMode === 'Bank' ? 'selected' : ''}>Bank / UPI</option>
+                    ${activeVoucherTab === 'Expense' ? `<option value="FromWiring" ${draftVoucherMode === 'FromWiring' ? 'selected' : ''}>From Wiring &amp; Fitting (Bal: ${fmt(t.wiringAvailable)})</option>` : ''}
+                  `}
                 </select>
               </div>
             </div>
@@ -2071,7 +2093,7 @@
                   <div class="text-[11px] text-slate-500">${esc(v.voucherType)} • ${esc(v.date)} ${v.notes ? '• ' + esc(v.notes) : ''}</div>
                 </div>
                 <div class="text-right shrink-0">
-                  <div class="font-extrabold ${v.voucherType === 'LoanTaken' || v.voucherType === 'PaymentIn' ? 'text-emerald-700' : 'text-red-600'}">${fmt(v.amount)}</div>
+                  <div class="font-extrabold ${v.voucherType === 'PartyTransfer' ? 'text-blue-700' : (v.voucherType === 'LoanTaken' || v.voucherType === 'PaymentIn' ? 'text-emerald-700' : 'text-red-600')}">${fmt(v.amount)}</div>
                   <div class="text-[10px] text-slate-500">${esc(v.mode)}</div>
                   <div class="flex gap-2 justify-end mt-1">
                     <button type="button" data-vch-edit="${v.id}" class="text-[11px] text-blue-700 font-bold">Edit</button>
@@ -2099,7 +2121,9 @@
         if (loanTypeEl) loanTypeEl.addEventListener('change', (e) => { draftVoucherLoanType = e.target.value; });
 
         const payTypeEl = document.getElementById('vchPayType');
-        if (payTypeEl) payTypeEl.addEventListener('change', (e) => { draftVoucherPayType = e.target.value; });
+        if (payTypeEl) payTypeEl.addEventListener('change', (e) => { draftVoucherPayType = e.target.value; render(); });
+        const payToPickBtn = document.getElementById('vchPayToPartyPickBtn');
+        if (payToPickBtn) payToPickBtn.addEventListener('click', () => openPartyPickerModal(state.parties, 'Search To Party (Debit)', (id) => { draftVoucherToPartyId = id; render(); }));
 
         const labTargetEl = document.getElementById('vchLabourTarget');
         if (labTargetEl) labTargetEl.addEventListener('change', (e) => { draftVoucherLabourTarget = e.target.value; render(); });
@@ -2152,7 +2176,15 @@
             if (!draftVoucherPartyId) { showToast('Select Party'); return; }
             partyId = draftVoucherPartyId;
             const p = getPartyById(partyId);
-            catOrParty = p ? p.name : 'Party';
+            if (vType === 'PartyTransfer') {
+              if (!draftVoucherToPartyId) { showToast('Select To Party'); return; }
+              if (draftVoucherToPartyId === partyId) { showToast('From & To Party must be different'); return; }
+              const tp = getPartyById(draftVoucherToPartyId);
+              catOrParty = (p ? p.name : 'Party') + ' → ' + (tp ? tp.name : 'Party');
+              mode = 'Direct';
+            } else {
+              catOrParty = p ? p.name : 'Party';
+            }
           }
 
           const rec = {
@@ -2161,6 +2193,7 @@
             voucherType: vType,
             categoryOrParty: catOrParty,
             partyId,
+            toPartyId: vType === 'PartyTransfer' ? draftVoucherToPartyId : '',
             amount: amt,
             mode,
             notes
@@ -2193,8 +2226,9 @@
           if (!v) return;
           editingVoucherId = v.id;
           draftVoucherPartyId = v.partyId || '';
+          draftVoucherToPartyId = v.toPartyId || '';
           draftVoucherAmt = String(v.amount || '');
-          draftVoucherMode = v.mode === 'PartyAdjust' ? 'Cash' : (v.mode || 'Cash');
+          draftVoucherMode = (v.mode === 'PartyAdjust' || v.mode === 'Direct') ? 'Cash' : (v.mode || 'Cash');
           draftVoucherNotes = v.notes || '';
           if (v.voucherType === 'Expense') {
             activeVoucherTab = 'Expense';
@@ -3018,6 +3052,14 @@
             else if (v.voucherType === 'LabourWithdraw' && v.mode === 'PartyAdjust') rows.push({ date: v.date, ref: 'Labour Adjust', debit: 0, credit: amt });
             else if (v.voucherType === 'LoanTaken') rows.push({ date: v.date, ref: 'Loan Taken (' + v.mode + ')', debit: 0, credit: amt });
             else if (v.voucherType === 'LoanRepaid') rows.push({ date: v.date, ref: 'Loan Repaid (' + v.mode + ')', debit: amt, credit: 0 });
+            else if (v.voucherType === 'PartyTransfer') {
+              const tp = getPartyById(v.toPartyId);
+              rows.push({ date: v.date, ref: 'Direct Transfer → ' + (tp ? tp.name : 'Party'), debit: 0, credit: amt });
+            }
+          }
+          if (v.voucherType === 'PartyTransfer' && v.toPartyId === partyId) {
+            const fp = getPartyById(v.partyId);
+            rows.push({ date: v.date, ref: 'Direct Transfer ← ' + (fp ? fp.name : 'Party'), debit: Number(v.amount) || 0, credit: 0 });
           }
         });
 
