@@ -375,6 +375,33 @@
           }
           parsed.settings._migrated25Valve = true;
         }
+        if (!parsed.settings._migrated25ValveItemsV2) {
+          const legacyAsm = parsed.assemblies.find((a) => (a.id === 'asm_legacy_25valve' || a.readyItemId === 'itm_mxlpd6vj_35q1') && (!a.items || a.items.length === 0));
+          if (legacyAsm) {
+            const spec = [
+              { id: 'itm_mxd4xakb_d0n6', name: 'KARTAR BUTTERFLY VALVE 2.5" SS DISC K701', qty: 1, cost: 1610, sell: 2093 },
+              { id: 'itm_mxd4xakb_mw7k', name: 'MS TAIL PIECE FLANGE (2.5 INCH)', qty: 2, cost: 140, sell: 182 },
+              { id: 'itm_mxd4xakb_slzr', name: 'SS BOLT & NUT 5/8 - 3.5 INCH', qty: 4, cost: 58, sell: 75.4 },
+              { id: 'itm_mxd4xakb_k6rc', name: 'FINOLEX PVC TAILPIECE (2.5") 75MM 10KG', qty: 2, cost: 35.7, sell: 46.41 }
+            ];
+            legacyAsm.items = spec.map((s) => {
+              const found = (parsed.items || []).find((x) => x.id === s.id);
+              return {
+                itemId: s.id,
+                name: found ? found.name : s.name,
+                qty: s.qty,
+                costPrice: found ? (Number(found.purchasePrice) || s.cost) : s.cost,
+                sellPrice: found ? (Math.round((Number(found.sellingPrice) || s.sell) * 100) / 100) : s.sell
+              };
+            });
+          }
+          parsed.settings._migrated25ValveItemsV2 = true;
+        }
+        (parsed.items || []).forEach((it) => {
+          if (it.minStock === undefined || it.minStock === null || it.minStock === '') {
+            it.minStock = 2;
+          }
+        });
         return parsed;
       }
 
@@ -966,6 +993,7 @@
         editingBillId = null;
         editingOrderId = null;
         editingPurchaseId = null;
+        editingAssemblyId = null;
         const prev = navHistory.pop() || 'home';
         navigate(prev, { back: true });
       });
@@ -1456,7 +1484,7 @@
         el.innerHTML = `
           <div class="bg-white rounded-xl p-3.5 border border-slate-200 shadow-sm space-y-2.5">
             <div class="flex items-center justify-between gap-2">
-              <h2 class="font-bold text-slate-800 text-sm">${editingOrderId ? 'Edit Order' : (draftBill.id ? 'Edit ' + draftBill.billType + ' Bill' : 'Billing (Assembling / Service)')}</h2>
+              <h2 class="font-bold text-slate-800 text-sm">${editingAssemblyId ? 'Edit Assembly' : (editingOrderId ? 'Edit Order' : (draftBill.id ? 'Edit ' + draftBill.billType + ' Bill' : 'Billing (Assembling / Service)'))}</h2>
               <div class="flex items-center gap-1 bg-emerald-50 border border-emerald-200 px-2 py-1 rounded-lg">
                 <span class="text-[10px] font-bold text-emerald-700">No:</span>
                 <input id="bilNoInput" type="text" value="${esc(draftBill.billNo)}" class="w-20 bg-transparent text-xs font-bold text-emerald-800 focus:outline-none text-right" />
@@ -1538,6 +1566,7 @@
               <h3 class="font-bold text-slate-800 text-sm">${isAsm ? 'Spares Used' : 'Spares Replaced'}</h3>
               <button id="bilAddSpareBtn" type="button" class="text-xs font-bold bg-blue-600 text-white px-2.5 py-1.5 rounded-lg">+ Add Spare</button>
             </div>
+            ${editingAssemblyId === 'asm_legacy_25valve' && draftBill.items.length === 0 ? `<div class="text-[11px] bg-amber-50 text-amber-800 border border-amber-200 rounded-lg p-2.5">இது பழைய பதிவு (2.5 VALVE SET) — முன்பு ஸ்பேர்ஸ் பட்டியல் இல்லாமல் ஸ்டாக்கில் சேர்க்கப்பட்டது. இப்போது "+ Add Spare" மூலம் ஸ்பேர்ஸ் சேர்த்து <strong>UPDATE ASSEMBLY</strong> அழுத்தலாம்.</div>` : ''}
             ${draftBill.items.length === 0 ? `<div class="text-xs text-slate-400 text-center py-4 border border-dashed border-slate-200 rounded-lg">ஸ்பேர்ஸ் சேர்க்க "+ Add Spare" அழுத்தவும் (Negative Stock அனுமதிக்கப்படும்)</div>` : `
               <div class="space-y-2">
                 ${draftBill.items.map((it, idx) => {
@@ -1595,7 +1624,7 @@
 
           ${isAsm && draftBill.assembleTarget === 'Stock' ? `
             <div class="bg-white rounded-xl p-3.5 border border-slate-200 shadow-sm space-y-2.5">
-              <button id="bilSaveToStockBtn" type="button" class="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow">SAVE ASSEMBLED STARTER TO STOCK</button>
+              <button id="bilSaveToStockBtn" type="button" class="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow">${editingAssemblyId ? 'UPDATE ASSEMBLY' : 'SAVE ASSEMBLED STARTER TO STOCK'}</button>
             </div>
           ` : `
           <div class="bg-white rounded-xl p-3.5 border border-slate-200 shadow-sm space-y-2.5">
@@ -2708,30 +2737,60 @@
 
       // ---- SPARES / ITEMS & EXCEL IMPORT VIEW ----
       let itemSearchQuery = '';
+      let activeSpareFilter = 'All';
       function renderItemsView(el) {
-        const filteredItems = state.items.filter((it) => matchesSearch(it.name + ' ' + it.unit, itemSearchQuery)).sort((a, b) => (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' }));
+        const getMin = (it) => (it.minStock != null && it.minStock !== '' ? Number(it.minStock) : 2);
+        const allCount = state.items.length;
+        const negCount = state.items.filter((it) => (Number(it.stock) || 0) < 0).length;
+        const toOrderCount = state.items.filter((it) => (Number(it.stock) || 0) <= getMin(it)).length;
+        const filteredItems = state.items
+          .filter((it) => {
+            const st = Number(it.stock) || 0;
+            if (activeSpareFilter === 'Negative') return st < 0;
+            if (activeSpareFilter === 'ToOrder') return st <= getMin(it);
+            return true;
+          })
+          .filter((it) => matchesSearch(it.name + ' ' + it.unit, itemSearchQuery))
+          .sort((a, b) => (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' }));
         el.innerHTML = `
           <div class="flex items-center justify-between gap-2">
             <h2 class="font-bold text-slate-800 text-base">Spares &amp; Price List (${filteredItems.length})</h2>
             <button id="itmAddBtn" type="button" class="text-xs font-bold bg-blue-700 text-white px-3 py-1.5 rounded-lg">+ Add Spare</button>
           </div>
+          <div class="grid grid-cols-3 gap-1 bg-slate-200 p-1 rounded-xl">
+            <button type="button" data-sfilter="All" class="py-1.5 rounded-lg text-xs font-bold transition ${activeSpareFilter === 'All' ? 'bg-blue-700 text-white shadow' : 'text-slate-700'}">All (${allCount})</button>
+            <button type="button" data-sfilter="Negative" class="py-1.5 rounded-lg text-xs font-bold transition ${activeSpareFilter === 'Negative' ? 'bg-red-600 text-white shadow' : 'text-red-700'}">Negative (${negCount})</button>
+            <button type="button" data-sfilter="ToOrder" class="py-1.5 rounded-lg text-xs font-bold transition ${activeSpareFilter === 'ToOrder' ? 'bg-amber-600 text-white shadow' : 'text-amber-800'}">To Order (${toOrderCount})</button>
+          </div>
           <input id="itmSearchInput" type="text" value="${esc(itemSearchQuery)}" placeholder="Search spare by any word or size (e.g. finolex 140, relay)..." class="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white" />
+          ${filteredItems.length === 0 ? `<div class="bg-white rounded-xl p-6 text-center text-xs text-slate-400 border border-slate-200">No spares in this filter</div>` : `
           <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-            ${filteredItems.map((it) => `
-              <div class="bg-white rounded-xl p-3 border border-slate-200 shadow-sm flex items-center justify-between gap-2">
+            ${filteredItems.map((it) => {
+              const st = Number(it.stock) || 0;
+              const minSt = getMin(it);
+              const isNeg = st < 0;
+              const isOrder = st <= minSt;
+              return `
+              <div class="bg-white rounded-xl p-3 border ${isNeg ? 'border-red-300 bg-red-50/30' : (isOrder ? 'border-amber-300 bg-amber-50/20' : 'border-slate-200')} shadow-sm flex items-center justify-between gap-2">
                 <button type="button" data-itm-ledger="${it.id}" class="text-left flex-1 min-w-0">
                   <div class="font-bold text-sm text-slate-800 hover:text-blue-700 truncate">${esc(it.name)}</div>
                   <div class="text-[11px] text-slate-500">Pur: ${fmt(it.purchasePrice)} • Margin: <strong>${it.marginPct}%</strong> • Sell: <strong class="text-emerald-700">${fmt(it.sellingPrice)}</strong></div>
-                  <div class="text-[10px] text-blue-600 font-semibold mt-0.5">Tap for Item Ledger &rsaquo;</div>
+                  <div class="text-[10px] text-blue-600 font-semibold mt-0.5">Tap for Item Ledger &rsaquo; ${isNeg ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-red-100 text-red-700 font-bold">NEGATIVE</span>' : (isOrder ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-bold">ORDER (Min ' + minSt + ')</span>' : '')}</div>
                 </button>
                 <div class="text-right shrink-0">
-                  <div class="text-xs font-extrabold ${it.stock <= 0 ? 'text-red-600' : 'text-blue-700'}">Stock: ${it.stock} ${esc(it.unit)}</div>
+                  <div class="text-xs font-extrabold ${st <= 0 ? 'text-red-600' : (isOrder ? 'text-amber-700' : 'text-blue-700')}">Stock: ${it.stock} ${esc(it.unit)}</div>
+                  <div class="text-[10px] text-slate-400">Min: ${minSt}</div>
                   <button type="button" data-itm-edit="${it.id}" class="text-[11px] text-blue-700 font-semibold mt-0.5">Edit</button>
                 </div>
               </div>
-            `).join('')}
-          </div>
+            `;
+            }).join('')}
+          </div>`}
         `;
+        el.querySelectorAll('[data-sfilter]').forEach((b) => b.addEventListener('click', () => {
+          activeSpareFilter = b.getAttribute('data-sfilter');
+          render();
+        }));
         document.getElementById('itmSearchInput').addEventListener('input', (e) => {
           itemSearchQuery = e.target.value;
           const pos = e.target.selectionStart;
@@ -2868,14 +2927,18 @@
               <label class="text-xs font-semibold text-slate-600">Item Name</label>
               <input id="mItmName" type="text" value="${esc(existing ? existing.name : '')}" class="w-full mt-0.5 px-3 py-2 border border-slate-300 rounded-lg text-sm" />
             </div>
-            <div class="grid grid-cols-2 gap-2">
+            <div class="grid grid-cols-3 gap-2">
               <div>
-                <label class="text-xs font-semibold text-slate-600">Unit (Pcs / Set / Mtr)</label>
-                <input id="mItmUnit" type="text" value="${esc(existing ? existing.unit : 'Pcs')}" class="w-full mt-0.5 px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+                <label class="text-xs font-semibold text-slate-600">Unit</label>
+                <input id="mItmUnit" type="text" value="${esc(existing ? existing.unit : 'Pcs')}" class="w-full mt-0.5 px-2.5 py-2 border border-slate-300 rounded-lg text-sm" />
               </div>
               <div>
-                <label class="text-xs font-semibold text-slate-600">Opening / Current Stock</label>
-                <input id="mItmStock" type="number" step="any" value="${existing ? existing.stock : 0}" class="w-full mt-0.5 px-3 py-2 border border-slate-300 rounded-lg text-sm font-bold" />
+                <label class="text-xs font-semibold text-slate-600">Current Stock</label>
+                <input id="mItmStock" type="number" step="any" value="${existing ? existing.stock : 0}" class="w-full mt-0.5 px-2.5 py-2 border border-slate-300 rounded-lg text-sm font-bold" />
+              </div>
+              <div>
+                <label class="text-xs font-semibold text-amber-700">Min Stock (Order)</label>
+                <input id="mItmMin" type="number" min="0" step="any" value="${existing && existing.minStock != null ? existing.minStock : 2}" class="w-full mt-0.5 px-2.5 py-2 border border-amber-300 rounded-lg text-sm font-bold text-amber-800" />
               </div>
             </div>
             <div class="grid grid-cols-3 gap-2">
@@ -2919,6 +2982,7 @@
             name,
             unit: document.getElementById('mItmUnit').value.trim() || 'Pcs',
             stock: Number(document.getElementById('mItmStock').value) || 0,
+            minStock: Math.max(0, Number(document.getElementById('mItmMin').value) || 0),
             purchasePrice: Number(pur.value) || 0,
             marginPct: Number(mar.value) || 0,
             sellingPrice: Number(sell.value) || 0
@@ -3333,7 +3397,7 @@
               <div class="bg-white rounded-xl p-3 border border-slate-200 shadow-sm flex items-center justify-between gap-2">
                 <div>
                   <div class="font-bold text-sm text-slate-800">${esc(a.starterName)} <span class="text-xs text-emerald-700 font-extrabold">(${a.assembleQty}x)</span></div>
-                  <div class="text-[11px] text-slate-500">${esc(a.asmNo)} • ${esc(a.date)} • Cost: ${fmt(a.unitCost)}</div>
+                  <div class="text-[11px] text-slate-500">${esc(a.asmNo)} • ${esc(a.date)} • ${(a.items || []).length} spares • Cost: ${fmt(a.unitCost)}</div>
                 </div>
                 <div class="text-right space-y-1">
                   <div class="font-extrabold text-sm text-blue-700">${fmt(a.unitSell)}</div>
@@ -3347,8 +3411,8 @@
           </div>
         `;
         document.getElementById('blTrashBtn').addEventListener('click', () => openTrashModal());
-        document.getElementById('blNewAsm').addEventListener('click', () => { editingBillId = null; navigate('assembling'); });
-        document.getElementById('blNewSrv').addEventListener('click', () => { editingBillId = null; navigate('service'); });
+        document.getElementById('blNewAsm').addEventListener('click', () => { editingBillId = null; editingOrderId = null; editingAssemblyId = null; navigate('assembling'); });
+        document.getElementById('blNewSrv').addEventListener('click', () => { editingBillId = null; editingOrderId = null; editingAssemblyId = null; navigate('service'); });
         el.querySelectorAll('[data-edit-bill]').forEach((b) => b.addEventListener('click', () => {
           editingBillId = b.getAttribute('data-edit-bill');
           const bill = state.bills.find((x) => x.id === editingBillId);
