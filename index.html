@@ -187,6 +187,21 @@
         return new Date().toISOString().slice(0, 10);
       }
 
+      function getCurrentFYLabel(dateStr) {
+        const d = dateStr ? new Date(dateStr + 'T00:00:00') : new Date();
+        const y = d.getFullYear();
+        const m = d.getMonth() + 1;
+        const startY = m >= 4 ? y : y - 1;
+        return 'FY ' + startY + '-' + String((startY + 1) % 100).padStart(2, '0');
+      }
+
+      function getNextFYLabel(fyLabel) {
+        const m = String(fyLabel || '').match(/(\d{4})/);
+        if (!m) return getCurrentFYLabel(todayStr());
+        const nextStart = Number(m[1]) + 1;
+        return 'FY ' + nextStart + '-' + String((nextStart + 1) % 100).padStart(2, '0');
+      }
+
       function fmt(n) {
         const num = Number(n) || 0;
         return '₹' + num.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -217,7 +232,8 @@
             pinEnabled: false,
             pinCode: '',
             autoBackup: true,
-            backupPrefix: 'SV_AGRI_TECH_Backup'
+            backupPrefix: 'SV_AGRI_TECH_Backup',
+            currentFY: getCurrentFYLabel(todayStr())
           },
           items: [
             { id: 'itm_1', name: 'Contactor 25A (3-Phase)', unit: 'Pcs', purchasePrice: 1200, marginPct: 10, sellingPrice: 1320, stock: 8 },
@@ -323,7 +339,8 @@
             { id: 'vch_1', date: todayStr(), voucherType: 'Expense', categoryOrParty: 'Transport & Auto', partyId: '', amount: 350, mode: 'Cash', notes: 'Spares pickup auto charge' },
             { id: 'vch_2', date: todayStr(), voucherType: 'LoanTaken', categoryOrParty: 'Ramesh (Hand Loan)', partyId: '', amount: 5000, mode: 'Bank', notes: 'Short term loan' }
           ],
-          trash: []
+          trash: [],
+          archives: []
         };
       }
 
@@ -338,6 +355,12 @@
               }
               if (!Array.isArray(parsed.trash)) {
                 parsed.trash = [];
+              }
+              if (!Array.isArray(parsed.archives)) {
+                parsed.archives = [];
+              }
+              if (!parsed.settings.currentFY) {
+                parsed.settings.currentFY = getCurrentFYLabel(todayStr());
               }
               return parsed;
             }
@@ -957,7 +980,19 @@
       // ---- HOME DASHBOARD ----
       function renderHome(el) {
         const t = computeTotals();
+        const activeFY = (state.settings && state.settings.currentFY) || getCurrentFYLabel(todayStr());
+        const todayFY = getCurrentFYLabel(todayStr());
+        const showFYRollover = todayFY !== activeFY;
         el.innerHTML = `
+          ${showFYRollover ? `
+            <div class="bg-amber-50 border border-amber-300 rounded-xl p-3 flex items-center justify-between gap-2">
+              <div class="text-xs text-amber-900">
+                <div class="font-bold">${esc(activeFY)} முடிந்தது — புதிய ஆண்டு (${esc(todayFY)}) தொடங்கிவிட்டது!</div>
+                <div class="text-[11px] text-amber-700">கணக்கு முடித்து Opening Balance மாற்ற கீழே உள்ள பட்டனைத் தட்டவும்.</div>
+              </div>
+              <button id="homeCloseFyBtn" type="button" class="shrink-0 px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-bold shadow">Close Year</button>
+            </div>
+          ` : ''}
           <div class="grid grid-cols-2 md:grid-cols-4 gap-2.5 md:gap-3.5">
             <button id="homeCashCard" type="button" class="bg-white hover:bg-slate-50 active:scale-[0.99] transition rounded-xl p-3 border border-slate-200 shadow-sm text-left">
               <div class="text-[11px] font-semibold text-slate-500 uppercase flex items-center justify-between"><span>Cash in Hand</span><span class="text-blue-600 text-[10px]">Ledger &rsaquo;</span></div>
@@ -1068,6 +1103,8 @@
         el.querySelector('[data-action="go-parties"]').addEventListener('click', () => navigate('parties'));
         el.querySelector('[data-action="go-items"]').addEventListener('click', () => navigate('items'));
         el.querySelector('[data-action="go-bills"]').addEventListener('click', () => navigate('bills'));
+        const homeFyBtn = document.getElementById('homeCloseFyBtn');
+        if (homeFyBtn) homeFyBtn.addEventListener('click', () => openCloseYearModal());
         document.getElementById('homeCashCard').addEventListener('click', () => openCashBankLedgerModal('Cash'));
         document.getElementById('homeBankCard').addEventListener('click', () => openCashBankLedgerModal('Bank'));
       }
@@ -2539,12 +2576,13 @@
           <input id="itmSearchInput" type="text" value="${esc(itemSearchQuery)}" placeholder="Search spare by any word or size (e.g. finolex 140, relay)..." class="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white" />
           <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
             ${filteredItems.map((it) => `
-              <div class="bg-white rounded-xl p-3 border border-slate-200 shadow-sm flex items-center justify-between">
-                <div>
-                  <div class="font-bold text-sm text-slate-800">${esc(it.name)}</div>
+              <div class="bg-white rounded-xl p-3 border border-slate-200 shadow-sm flex items-center justify-between gap-2">
+                <button type="button" data-itm-ledger="${it.id}" class="text-left flex-1 min-w-0">
+                  <div class="font-bold text-sm text-slate-800 hover:text-blue-700 truncate">${esc(it.name)}</div>
                   <div class="text-[11px] text-slate-500">Pur: ${fmt(it.purchasePrice)} • Margin: <strong>${it.marginPct}%</strong> • Sell: <strong class="text-emerald-700">${fmt(it.sellingPrice)}</strong></div>
-                </div>
-                <div class="text-right">
+                  <div class="text-[10px] text-blue-600 font-semibold mt-0.5">Tap for Item Ledger &rsaquo;</div>
+                </button>
+                <div class="text-right shrink-0">
                   <div class="text-xs font-extrabold ${it.stock <= 0 ? 'text-red-600' : 'text-blue-700'}">Stock: ${it.stock} ${esc(it.unit)}</div>
                   <button type="button" data-itm-edit="${it.id}" class="text-[11px] text-blue-700 font-semibold mt-0.5">Edit</button>
                 </div>
@@ -2560,10 +2598,98 @@
           if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
         });
         document.getElementById('itmAddBtn').addEventListener('click', () => openItemModal(null, () => render()));
+        el.querySelectorAll('[data-itm-ledger]').forEach((b) => b.addEventListener('click', () => {
+          openSpareLedgerModal(b.getAttribute('data-itm-ledger'));
+        }));
         el.querySelectorAll('[data-itm-edit]').forEach((b) => b.addEventListener('click', () => {
           const item = state.items.find((x) => x.id === b.getAttribute('data-itm-edit'));
           openItemModal(item, () => render());
         }));
+      }
+
+      function openSpareLedgerModal(itemId) {
+        const it = state.items.find((x) => x.id === itemId);
+        if (!it) return;
+        const rows = [];
+        let totalIn = 0;
+        let totalOut = 0;
+
+        (state.purchases || []).forEach((pu) => {
+          (pu.items || []).forEach((pi) => {
+            if (pi.itemId === itemId) {
+              const q = Number(pi.qty) || 0;
+              totalIn += q;
+              const p = getPartyById(pu.partyId);
+              rows.push({
+                date: pu.date || '',
+                ref: (p ? p.name : 'Supplier') + ' (' + (pu.invoiceNo || 'PUR') + ')',
+                type: 'IN',
+                qty: q,
+                rate: Number(pi.purchasePrice) || 0
+              });
+            }
+          });
+        });
+
+        (state.bills || []).forEach((b) => {
+          (b.items || []).forEach((bi) => {
+            if (bi.itemId === itemId) {
+              const q = Number(bi.qty) || 0;
+              totalOut += q;
+              const p = getPartyById(b.partyId);
+              rows.push({
+                date: b.date || '',
+                ref: (p ? p.name : 'Customer') + ' (' + (b.billNo || 'BILL') + ')',
+                type: 'OUT',
+                qty: q,
+                rate: Number(bi.sellPrice) || 0
+              });
+            }
+          });
+        });
+
+        rows.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+
+        openModal('Spare Ledger: ' + it.name, `
+          <div class="space-y-3">
+            <div class="grid grid-cols-3 gap-2 text-center text-xs">
+              <div class="bg-blue-50 border border-blue-200 rounded-lg p-2">
+                <div class="text-[10px] text-slate-500">Current Stock</div>
+                <div class="font-extrabold text-blue-700">${it.stock} ${esc(it.unit)}</div>
+              </div>
+              <div class="bg-emerald-50 border border-emerald-200 rounded-lg p-2">
+                <div class="text-[10px] text-slate-500">Total Purchased</div>
+                <div class="font-extrabold text-emerald-700">+${totalIn}</div>
+              </div>
+              <div class="bg-orange-50 border border-orange-200 rounded-lg p-2">
+                <div class="text-[10px] text-slate-500">Total Sold</div>
+                <div class="font-extrabold text-orange-700">-${totalOut}</div>
+              </div>
+            </div>
+            <div class="border border-slate-200 rounded-lg overflow-hidden">
+              <table class="w-full text-[11px]">
+                <thead class="bg-slate-100 text-slate-600">
+                  <tr>
+                    <th class="text-left p-2">Date</th>
+                    <th class="text-left p-2">Party / Ref</th>
+                    <th class="text-right p-2">Qty</th>
+                    <th class="text-right p-2">Rate</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${rows.length === 0 ? `<tr><td colspan="4" class="p-4 text-center text-slate-400">No purchase or sale entries yet</td></tr>` : rows.map((r) => `
+                    <tr>
+                      <td class="p-2 text-slate-500 whitespace-nowrap">${esc(r.date)}</td>
+                      <td class="p-2 font-medium text-slate-800">${esc(r.ref)}</td>
+                      <td class="p-2 text-right font-bold ${r.type === 'IN' ? 'text-emerald-700' : 'text-orange-700'}">${r.type === 'IN' ? '+' : '-'}${r.qty}</td>
+                      <td class="p-2 text-right font-bold text-slate-800">${fmt(r.rate)}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `);
       }
 
       function openItemModal(existing, onDone) {
@@ -2921,6 +3047,24 @@
 
         doc.save(fileName);
         showToast('PDF Downloaded: ' + fileName);
+        const phoneDigits = p && p.phone ? p.phone.replace(/\D/g, '') : '';
+        const waMsg = `Bill ${bill.billNo} (${state.settings.shopName}) - Net Amount: ${fmt2(netTotalWithPrev)} | Closing Bal: ${fmtDrCr(closingBal)}`;
+        const waDirectUrl = phoneDigits ? `https://wa.me/91${phoneDigits.slice(-10)}?text=${encodeURIComponent(waMsg)}` : `https://wa.me/?text=${encodeURIComponent(waMsg)}`;
+        openModal('PDF Downloaded', `
+          <div class="space-y-3 text-xs">
+            <div class="bg-emerald-50 border border-emerald-200 rounded-lg p-2.5 text-emerald-900">
+              <strong>${esc(fileName)}</strong> உங்கள் Downloads-ல் சேமிக்கப்பட்டது.
+            </div>
+            <p class="text-slate-600 leading-relaxed">
+              WhatsApp விதிமுறைப்படி Web App-ல் இருந்து PDF-ஐ நேரடியாக நம்பருக்கு attach செய்ய முடியாது. கீழே உள்ள பட்டனைத் தொட்டு கஸ்டமர் WhatsApp Chat-ஐத் திறந்து <strong>📎 Attach → Document</strong> மூலம் PDF-ஐ அனுப்பலாம்.
+            </p>
+            <div class="grid grid-cols-2 gap-2">
+              <button id="pdfHelpClose" type="button" class="py-2.5 rounded-xl bg-slate-100 text-slate-700 font-bold">Close</button>
+              <a href="${waDirectUrl}" target="_blank" rel="noopener noreferrer" class="py-2.5 rounded-xl bg-emerald-600 text-white font-bold text-center">Open WhatsApp</a>
+            </div>
+          </div>
+        `);
+        document.getElementById('pdfHelpClose').addEventListener('click', closeModal);
       }
 
       // ---- SAVED BILLS & PURCHASES (EDIT + WHATSAPP SHARE) ----
@@ -3083,38 +3227,272 @@
         }));
       }
 
-      // ---- REPORTS VIEW ----
+      // ---- REPORTS VIEW (FY ARCHIVE + DATE FILTER) ----
+      let reportSelectedFY = 'CURRENT';
+      let reportDatePreset = 'ALL';
+      let reportFromDate = '';
+      let reportToDate = '';
+
+      function getDateRangeForPreset(preset) {
+        const now = new Date();
+        const pad = (n) => String(n).padStart(2, '0');
+        const toIso = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+        const today = toIso(now);
+        if (preset === 'TODAY') return { from: today, to: today };
+        if (preset === 'THIS_WEEK') {
+          const day = now.getDay();
+          const diffToMon = day === 0 ? 6 : day - 1;
+          const mon = new Date(now);
+          mon.setDate(now.getDate() - diffToMon);
+          return { from: toIso(mon), to: today };
+        }
+        if (preset === 'LAST_WEEK') {
+          const day = now.getDay();
+          const diffToMon = day === 0 ? 6 : day - 1;
+          const thisMon = new Date(now);
+          thisMon.setDate(now.getDate() - diffToMon);
+          const lastSun = new Date(thisMon);
+          lastSun.setDate(thisMon.getDate() - 1);
+          const lastMon = new Date(lastSun);
+          lastMon.setDate(lastSun.getDate() - 6);
+          return { from: toIso(lastMon), to: toIso(lastSun) };
+        }
+        if (preset === 'THIS_MONTH') {
+          return { from: today.slice(0, 8) + '01', to: today };
+        }
+        if (preset === 'CUSTOM') {
+          return { from: reportFromDate, to: reportToDate };
+        }
+        return { from: '', to: '' };
+      }
+
+      function computeFilteredReport(dataset, fromDate, toDate) {
+        const inRange = (dt) => (!fromDate || (dt || '') >= fromDate) && (!toDate || (dt || '') <= toDate);
+        let grossMargin = 0, sparesProfit = 0, labourEarned = 0, labourWithdrawn = 0;
+        let wiringEarned = 0, wiringSpent = 0, totalExpenses = 0, totalSales = 0, totalPurchases = 0;
+        const expenseVouchers = [];
+
+        (dataset.purchases || []).forEach((p) => {
+          if (inRange(p.date)) totalPurchases += Number(p.totalAmount) || 0;
+        });
+
+        (dataset.bills || []).forEach((b) => {
+          if (!inRange(b.date)) return;
+          const total = Number(b.totalAmount) || 0;
+          const cost = Number(b.totalCost) || 0;
+          const labour = Number(b.labourOrServiceCharge) || 0;
+          const wiring = Number(b.wiringFittingCharge) || 0;
+          const sparesSell = total - labour - wiring;
+          totalSales += total;
+          sparesProfit += (sparesSell - cost);
+          labourEarned += labour;
+          wiringEarned += wiring;
+          grossMargin += (sparesSell - cost) + wiring;
+        });
+
+        (dataset.vouchers || []).forEach((v) => {
+          if (!inRange(v.date)) return;
+          const amt = Number(v.amount) || 0;
+          if (v.voucherType === 'Expense') {
+            if (v.mode === 'FromWiring') wiringSpent += amt;
+            totalExpenses += amt;
+            expenseVouchers.push(v);
+          } else if (v.voucherType === 'LabourWithdraw') {
+            labourWithdrawn += amt;
+          }
+        });
+
+        const netProfit = grossMargin - totalExpenses;
+        return {
+          totalSales: Math.round(totalSales * 100) / 100,
+          totalPurchases: Math.round(totalPurchases * 100) / 100,
+          sparesProfit: Math.round(sparesProfit * 100) / 100,
+          wiringEarned: Math.round(wiringEarned * 100) / 100,
+          wiringSpent: Math.round(wiringSpent * 100) / 100,
+          wiringAvailable: Math.round((wiringEarned - wiringSpent) * 100) / 100,
+          grossMargin: Math.round(grossMargin * 100) / 100,
+          labourEarned: Math.round(labourEarned * 100) / 100,
+          labourWithdrawn: Math.round(labourWithdrawn * 100) / 100,
+          labourAvailable: Math.round((labourEarned - labourWithdrawn) * 100) / 100,
+          totalExpenses: Math.round(totalExpenses * 100) / 100,
+          netProfit: Math.round(netProfit * 100) / 100,
+          expenseVouchers
+        };
+      }
+
       function renderReportsView(el) {
+        const activeFY = (state.settings && state.settings.currentFY) || getCurrentFYLabel(todayStr());
+        const archives = state.archives || [];
+        const selArchive = reportSelectedFY === 'CURRENT' ? null : archives.find((a) => a.id === reportSelectedFY);
+        const dataset = selArchive || state;
+        const range = getDateRangeForPreset(reportDatePreset);
+        const r = computeFilteredReport(dataset, range.from, range.to);
         const t = computeTotals();
+
         el.innerHTML = `
-          <h2 class="font-bold text-slate-800 text-base">Business Reports &amp; Export</h2>
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="font-bold text-slate-800 text-base">Business Reports &amp; Export</h2>
+            <select id="repFySelect" class="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-bold bg-white text-blue-800">
+              <option value="CURRENT" ${reportSelectedFY === 'CURRENT' ? 'selected' : ''}>${esc(activeFY)} (Current)</option>
+              ${archives.map((a) => `<option value="${a.id}" ${reportSelectedFY === a.id ? 'selected' : ''}>${esc(a.fyLabel)} (Archive)</option>`).join('')}
+            </select>
+          </div>
+
+          ${selArchive ? `
+            <div class="bg-amber-50 border border-amber-200 rounded-xl p-2.5 text-xs text-amber-900 flex items-center justify-between">
+              <span><strong>${esc(selArchive.fyLabel)} Archive</strong> (View Only • Closed: ${esc(selArchive.closedAt)})</span>
+            </div>
+          ` : ''}
+
+          <div class="bg-white rounded-xl p-2.5 border border-slate-200 shadow-sm space-y-2">
+            <div class="flex flex-wrap gap-1.5">
+              ${[
+                ['ALL', 'All'],
+                ['TODAY', 'Today'],
+                ['THIS_WEEK', 'This Week'],
+                ['LAST_WEEK', 'Last Week'],
+                ['THIS_MONTH', 'This Month'],
+                ['CUSTOM', 'Custom']
+              ].map(([k, lbl]) => `
+                <button type="button" data-rep-preset="${k}" class="px-2.5 py-1 rounded-lg text-[11px] font-bold ${reportDatePreset === k ? 'bg-blue-700 text-white' : 'bg-slate-100 text-slate-600'}">${lbl}</button>
+              `).join('')}
+            </div>
+            ${reportDatePreset === 'CUSTOM' ? `
+              <div class="grid grid-cols-2 gap-2 pt-1">
+                <div>
+                  <label class="text-[10px] font-semibold text-slate-500">From Date</label>
+                  <input id="repFromDate" type="date" value="${esc(reportFromDate)}" class="w-full px-2 py-1.5 border border-slate-300 rounded-lg text-xs" />
+                </div>
+                <div>
+                  <label class="text-[10px] font-semibold text-slate-500">To Date</label>
+                  <input id="repToDate" type="date" value="${esc(reportToDate)}" class="w-full px-2 py-1.5 border border-slate-300 rounded-lg text-xs" />
+                </div>
+              </div>
+            ` : (range.from || range.to ? `<div class="text-[10px] text-slate-500 px-0.5">Showing: <strong>${esc(range.from)}</strong> to <strong>${esc(range.to)}</strong></div>` : '')}
+          </div>
+
           <div class="bg-white rounded-xl p-3.5 border border-slate-200 shadow-sm space-y-2 text-xs">
-            <div class="flex justify-between py-1 border-b border-slate-100"><span>Total Sales (Bills)</span><strong>${fmt(t.totalSales)}</strong></div>
-            <div class="flex justify-between py-1 border-b border-slate-100"><span>Total Purchases</span><strong>${fmt(t.totalPurchases)}</strong></div>
-            <div class="flex justify-between py-1 border-b border-slate-100"><span>Spares Profit</span><strong class="text-indigo-700">${fmt(t.sparesProfit)}</strong></div>
-            <div class="flex justify-between py-1 border-b border-slate-100"><span>Wiring &amp; Fitting (Earned / Spent / Bal)</span><strong class="text-sky-700">${fmt(t.wiringEarned)} / ${fmt(t.wiringSpent)} / ${fmt(t.wiringAvailable)}</strong></div>
-            <div class="flex justify-between py-1 border-b border-slate-100"><span>Gross Margin (Spares + Wiring)</span><strong class="text-blue-700">${fmt(t.grossMargin)}</strong></div>
-            <div class="flex justify-between py-1 border-b border-slate-100"><span>Labour &amp; Service (Separate)</span><strong class="text-amber-700">${fmt(t.labourEarned)}</strong></div>
-            <div class="flex justify-between py-1 border-b border-slate-100"><span>Labour Withdrawn / Available</span><strong>${fmt(t.labourWithdrawn)} / <span class="text-amber-700">${fmt(t.labourAvailable)}</span></strong></div>
-            <div class="flex justify-between py-1 border-b border-slate-100"><span>Less: Total Expenses (Vouchers)</span><strong class="text-red-600">-${fmt(t.totalExpenses)}</strong></div>
-            <div class="flex justify-between py-1.5 text-sm font-extrabold"><span>Net Profit</span><span class="text-emerald-700">${fmt(t.netProfit)}</span></div>
-            <div class="flex justify-between py-1 border-t border-slate-100 text-slate-600"><span>Outstanding Loan Balance</span><strong>${fmt(t.loanBalance)}</strong></div>
+            <div class="flex justify-between py-1 border-b border-slate-100"><span>Total Sales (Bills)</span><strong>${fmt(r.totalSales)}</strong></div>
+            <div class="flex justify-between py-1 border-b border-slate-100"><span>Total Purchases</span><strong>${fmt(r.totalPurchases)}</strong></div>
+            <div class="flex justify-between py-1 border-b border-slate-100"><span>Spares Profit</span><strong class="text-indigo-700">${fmt(r.sparesProfit)}</strong></div>
+            <div class="flex justify-between py-1 border-b border-slate-100"><span>Wiring &amp; Fitting (Earned / Spent / Bal)</span><strong class="text-sky-700">${fmt(r.wiringEarned)} / ${fmt(r.wiringSpent)} / ${fmt(r.wiringAvailable)}</strong></div>
+            <div class="flex justify-between py-1 border-b border-slate-100"><span>Gross Margin (Spares + Wiring)</span><strong class="text-blue-700">${fmt(r.grossMargin)}</strong></div>
+            <div class="flex justify-between py-1 border-b border-slate-100"><span>Labour &amp; Service (Separate)</span><strong class="text-amber-700">${fmt(r.labourEarned)}</strong></div>
+            <div class="flex justify-between py-1 border-b border-slate-100"><span>Labour Withdrawn / Available</span><strong>${fmt(r.labourWithdrawn)} / <span class="text-amber-700">${fmt(r.labourAvailable)}</span></strong></div>
+            <div class="flex justify-between py-1 border-b border-slate-100"><span>Less: Total Expenses (${r.expenseVouchers.length})</span><strong class="text-red-600">-${fmt(r.totalExpenses)}</strong></div>
+            <div class="flex justify-between py-1.5 text-sm font-extrabold"><span>Net Profit</span><span class="text-emerald-700">${fmt(r.netProfit)}</span></div>
+            ${!selArchive ? `<div class="flex justify-between py-1 border-t border-slate-100 text-slate-600"><span>Outstanding Loan Balance</span><strong>${fmt(t.loanBalance)}</strong></div>` : ''}
           </div>
 
-          <div class="grid grid-cols-2 gap-2">
-            <button id="repCashLedger" type="button" class="py-2.5 rounded-xl bg-white border border-slate-300 text-slate-800 font-bold text-xs">Cash Book (Dr/Cr)</button>
-            <button id="repBankLedger" type="button" class="py-2.5 rounded-xl bg-white border border-slate-300 text-slate-800 font-bold text-xs">Bank Book (Dr/Cr)</button>
+          <div class="bg-white rounded-xl p-3 border border-slate-200 shadow-sm space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-bold text-slate-700">Expenses List (${r.expenseVouchers.length})</span>
+              <span class="text-xs font-extrabold text-red-600">${fmt(r.totalExpenses)}</span>
+            </div>
+            ${r.expenseVouchers.length === 0 ? `<div class="text-[11px] text-slate-400 text-center py-2">இந்தத் தேதியில் செலவுகள் இல்லை</div>` : `
+              <div class="divide-y divide-slate-100 max-h-48 overflow-y-auto text-[11px]">
+                ${r.expenseVouchers.map((ev) => `
+                  <div class="py-1.5 flex items-center justify-between gap-2">
+                    <div>
+                      <div class="font-bold text-slate-800">${esc(ev.categoryOrParty)}</div>
+                      <div class="text-[10px] text-slate-500">${esc(ev.date)} • ${esc(ev.mode)} ${ev.notes ? '• ' + esc(ev.notes) : ''}</div>
+                    </div>
+                    <strong class="text-red-600 shrink-0">${fmt(ev.amount)}</strong>
+                  </div>
+                `).join('')}
+              </div>
+            `}
           </div>
 
-          <div class="grid grid-cols-1 gap-2.5">
-            <button id="repExportExcel" type="button" class="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow">Export All Data to Excel (.xlsx)</button>
-            <button id="repBackupJson" type="button" class="w-full py-3 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-bold text-sm shadow">Download Backup (Save to Google Drive)</button>
-          </div>
+          ${!selArchive ? `
+            <div class="grid grid-cols-2 gap-2">
+              <button id="repCashLedger" type="button" class="py-2.5 rounded-xl bg-white border border-slate-300 text-slate-800 font-bold text-xs">Cash Book (Dr/Cr)</button>
+              <button id="repBankLedger" type="button" class="py-2.5 rounded-xl bg-white border border-slate-300 text-slate-800 font-bold text-xs">Bank Book (Dr/Cr)</button>
+            </div>
+
+            <div class="grid grid-cols-1 gap-2.5">
+              <button id="repExportExcel" type="button" class="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow">Export All Data to Excel (.xlsx)</button>
+              <button id="repBackupJson" type="button" class="w-full py-3 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-bold text-sm shadow">Download Backup (Save to Google Drive)</button>
+            </div>
+          ` : ''}
         `;
-        document.getElementById('repCashLedger').addEventListener('click', () => openCashBankLedgerModal('Cash'));
-        document.getElementById('repBankLedger').addEventListener('click', () => openCashBankLedgerModal('Bank'));
-        document.getElementById('repExportExcel').addEventListener('click', exportExcelWorkbook);
-        document.getElementById('repBackupJson').addEventListener('click', downloadJsonBackup);
+        document.getElementById('repFySelect').addEventListener('change', (e) => {
+          reportSelectedFY = e.target.value;
+          render();
+        });
+        el.querySelectorAll('[data-rep-preset]').forEach((b) => b.addEventListener('click', () => {
+          reportDatePreset = b.getAttribute('data-rep-preset');
+          render();
+        }));
+        const fromEl = document.getElementById('repFromDate');
+        if (fromEl) fromEl.addEventListener('change', (e) => { reportFromDate = e.target.value; render(); });
+        const toEl = document.getElementById('repToDate');
+        if (toEl) toEl.addEventListener('change', (e) => { reportToDate = e.target.value; render(); });
+        const cashBtn = document.getElementById('repCashLedger');
+        if (cashBtn) cashBtn.addEventListener('click', () => openCashBankLedgerModal('Cash'));
+        const bankBtn = document.getElementById('repBankLedger');
+        if (bankBtn) bankBtn.addEventListener('click', () => openCashBankLedgerModal('Bank'));
+        const expBtn = document.getElementById('repExportExcel');
+        if (expBtn) expBtn.addEventListener('click', exportExcelWorkbook);
+        const bkpBtn = document.getElementById('repBackupJson');
+        if (bkpBtn) bkpBtn.addEventListener('click', downloadJsonBackup);
+      }
+
+      function openCloseYearModal() {
+        const activeFY = (state.settings && state.settings.currentFY) || getCurrentFYLabel(todayStr());
+        const nextFY = getNextFYLabel(activeFY);
+        const t = computeTotals();
+        openModal('Close Financial Year', `
+          <div class="space-y-3 text-xs">
+            <div class="bg-blue-50 border border-blue-200 rounded-xl p-3 space-y-1">
+              <div class="font-bold text-blue-900">${esc(activeFY)} &rarr; ${esc(nextFY)}</div>
+              <p class="text-[11px] text-blue-800">கணக்கு முடிக்கும்போது நடக்கும் மாற்றங்கள்:</p>
+              <ul class="list-disc pl-4 text-[11px] text-blue-800 space-y-0.5">
+                <li><strong>${esc(activeFY)}</strong> முழு டேட்டாவும் Backup + ஆப்பிற்குள் <strong>Archive</strong> செய்யப்படும்.</li>
+                <li>Closing Cash (<strong>${fmt(t.cash)}</strong>) &amp; Bank (<strong>${fmt(t.bank)}</strong>) புதிய Opening-ஆக மாறும்.</li>
+                <li>அனைத்து Party &amp; Loan Balance-கள் புதிய Opening-ஆகத் தொடரும்.</li>
+                <li>Spares Stock &amp; BOM Templates அப்படியே இருக்கும்; Pending Orders தொடரும்.</li>
+                <li>புதிய ஆண்டில் Reports (Sales / Profit / Expenses) <strong>₹0.00</strong>-லிருந்து தொடங்கும்.</li>
+              </ul>
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <button id="fyCancelBtn" type="button" class="py-2.5 rounded-xl bg-slate-100 text-slate-700 font-bold">Cancel</button>
+              <button id="fyConfirmCloseBtn" type="button" class="py-2.5 rounded-xl bg-amber-600 text-white font-bold">Close ${esc(activeFY)}</button>
+            </div>
+          </div>
+        `);
+        document.getElementById('fyCancelBtn').addEventListener('click', closeModal);
+        document.getElementById('fyConfirmCloseBtn').addEventListener('click', async () => {
+          await saveBackupDataToFile(JSON.stringify(state, null, 2));
+          if (!Array.isArray(state.archives)) state.archives = [];
+          state.archives.unshift({
+            id: uid('arc'),
+            fyLabel: activeFY,
+            closedAt: new Date().toLocaleString('en-IN'),
+            settings: JSON.parse(JSON.stringify(state.settings)),
+            purchases: JSON.parse(JSON.stringify(state.purchases || [])),
+            bills: JSON.parse(JSON.stringify(state.bills || [])),
+            orders: (state.orders || []).filter((o) => o.status !== 'Pending'),
+            vouchers: JSON.parse(JSON.stringify(state.vouchers || []))
+          });
+          state.parties.forEach((p) => {
+            p.openingBalance = getPartyNetBalance(p.id);
+            p.openingLoanBalance = getPartyLoanBalance(p.id);
+          });
+          state.settings.openingCash = t.cash;
+          state.settings.openingBank = t.bank;
+          state.settings.openingLoan = 0;
+          state.settings.currentFY = nextFY;
+          state.bills = [];
+          state.purchases = [];
+          state.vouchers = [];
+          state.trash = [];
+          state.orders = (state.orders || []).filter((o) => o.status === 'Pending');
+          saveState();
+          closeModal();
+          showToast(activeFY + ' Closed! ' + nextFY + ' Started.');
+          render();
+        });
       }
 
       function openPartyLedgerModal(partyId) {
@@ -3366,6 +3744,7 @@
             </div>
 
             <button id="setOpenTrashBtn" type="button" class="w-full py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-xs font-bold">Recycle Bin / Trash (${(state.trash || []).length} Deleted Items)</button>
+            <button id="setCloseFyBtn" type="button" class="w-full py-2 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-xs font-bold">Close Financial Year (${esc((state.settings && state.settings.currentFY) || getCurrentFYLabel(todayStr()))})</button>
             <button id="setFreshStart" type="button" class="w-full py-2 rounded-lg bg-red-50 text-red-600 border border-red-200 text-xs font-bold">Clear Sample Data (Fresh Start)</button>
           </div>
         `);
@@ -3422,6 +3801,7 @@
         document.getElementById('setCloudPushBtn').addEventListener('click', () => pushToCloud(false));
         document.getElementById('setCloudPullBtn').addEventListener('click', () => pullFromCloud());
         document.getElementById('setOpenTrashBtn').addEventListener('click', () => openTrashModal());
+        document.getElementById('setCloseFyBtn').addEventListener('click', () => openCloseYearModal());
         document.getElementById('setCloudLogoutBtn').addEventListener('click', () => {
           if (typeof firebase !== 'undefined' && firebase.auth) {
             closeModal();
