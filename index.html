@@ -2210,7 +2210,7 @@
                 <option value="PaymentOut" ${draftVoucherPayType === 'PaymentOut' ? 'selected' : ''}>Payment-Out (Paid)</option>
                 <option value="PartyTransfer" ${draftVoucherPayType === 'PartyTransfer' ? 'selected' : ''}>Direct Transfer (Party → Party)</option>
               </select>
-              ${draftVoucherPayType === 'PartyTransfer' ? `<div class="text-[11px] font-semibold text-slate-500">From Party (Credit / Given by)</div>` : ''}
+              ${draftVoucherPayType === 'PartyTransfer' ? `<div class="text-[11px] font-semibold text-slate-500">From Party (கொடுத்தவர் / Credit)</div>` : ''}
               <button id="vchPayPartyPickBtn" type="button" class="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-xs bg-white text-left flex items-center justify-between">
                 <span class="${selParty ? 'font-bold text-slate-800' : 'text-slate-400'}">${selParty ? esc(selParty.name) + ' (Bal: ' + fmt(Math.abs(getPartyNetBalance(selParty.id))) + ' ' + (getPartyNetBalance(selParty.id) >= 0 ? 'Dr' : 'Cr') + ')' : 'Tap to search &amp; select Party...'}</span>
                 <span class="text-blue-600 font-bold">Search</span>
@@ -2218,7 +2218,7 @@
               ${draftVoucherPayType === 'PartyTransfer' ? (() => {
                 const toP = getPartyById(draftVoucherToPartyId);
                 return `
-                  <div class="text-[11px] font-semibold text-slate-500">To Party (Debit / Settled to)</div>
+                  <div class="text-[11px] font-semibold text-slate-500">To Party (பெற்றவர் / Debit)</div>
                   <button id="vchPayToPartyPickBtn" type="button" class="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-xs bg-white text-left flex items-center justify-between">
                     <span class="${toP ? 'font-bold text-slate-800' : 'text-slate-400'}">${toP ? esc(toP.name) + ' (Bal: ' + fmt(Math.abs(getPartyNetBalance(toP.id))) + ' ' + (getPartyNetBalance(toP.id) >= 0 ? 'Dr' : 'Cr') + ')' : 'Tap to search &amp; select To Party...'}</span>
                     <span class="text-blue-600 font-bold">Search</span>
@@ -3086,13 +3086,21 @@
               const pNet = getPartyNetBalance(b.partyId);
               const profit = (Number(b.totalAmount) || 0) - (Number(b.totalCost) || 0);
               let statusBadge = '';
+              let viaVchNote = '';
               if (b.creditAmount < 0) {
                 statusBadge = '<span class="font-bold text-emerald-700">Adv: ' + fmt(Math.abs(b.creditAmount)) + '</span>';
-              } else if (b.creditAmount <= 0 || pNet <= 0) {
+              } else if (b.creditAmount <= 0) {
                 statusBadge = '<span class="font-bold text-emerald-700">Paid / Settled</span>';
+              } else if (pNet <= 0) {
+                statusBadge = '<span class="font-bold text-emerald-700">Paid / Settled (via Voucher)</span>';
+                viaVchNote = ' • Settled in Voucher';
               } else {
                 const effDue = Math.min(Number(b.creditAmount) || 0, pNet);
-                statusBadge = '<span class="font-bold text-orange-600">Due: ' + fmt(effDue) + '</span>';
+                if (effDue < Number(b.creditAmount)) {
+                  statusBadge = '<span class="font-bold text-orange-600">Due: ' + fmt(effDue) + '</span> <span class="text-emerald-700 font-semibold">(Part Paid via Voucher)</span>';
+                } else {
+                  statusBadge = '<span class="font-bold text-orange-600">Due: ' + fmt(effDue) + '</span>';
+                }
               }
               return `
                 <div class="bg-white rounded-xl p-3 border border-slate-200 shadow-sm space-y-2">
