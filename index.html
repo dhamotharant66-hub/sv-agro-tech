@@ -322,7 +322,8 @@
           vouchers: [
             { id: 'vch_1', date: todayStr(), voucherType: 'Expense', categoryOrParty: 'Transport & Auto', partyId: '', amount: 350, mode: 'Cash', notes: 'Spares pickup auto charge' },
             { id: 'vch_2', date: todayStr(), voucherType: 'LoanTaken', categoryOrParty: 'Ramesh (Hand Loan)', partyId: '', amount: 5000, mode: 'Bank', notes: 'Short term loan' }
-          ]
+          ],
+          trash: []
         };
       }
 
@@ -334,6 +335,9 @@
             if (parsed && parsed.settings && Array.isArray(parsed.items)) {
               if (!Array.isArray(parsed.boms)) {
                 parsed.boms = getDefaultData().boms;
+              }
+              if (!Array.isArray(parsed.trash)) {
+                parsed.trash = [];
               }
               return parsed;
             }
@@ -609,6 +613,114 @@
       function closeModal() {
         document.getElementById('modalOverlay').classList.add('hidden');
         document.getElementById('modalBody').innerHTML = '';
+      }
+
+      function openConfirmModal(title, messageHtml, confirmText, onConfirm) {
+        openModal(title, `
+          <div class="space-y-3 text-xs">
+            <p class="text-slate-700">${messageHtml}</p>
+            <div class="grid grid-cols-2 gap-2">
+              <button id="cfmModalCancel" type="button" class="py-2.5 rounded-xl bg-slate-100 text-slate-700 font-bold">Cancel</button>
+              <button id="cfmModalOk" type="button" class="py-2.5 rounded-xl bg-red-600 text-white font-bold">${esc(confirmText || 'Delete')}</button>
+            </div>
+          </div>
+        `);
+        document.getElementById('cfmModalCancel').addEventListener('click', closeModal);
+        document.getElementById('cfmModalOk').addEventListener('click', () => {
+          closeModal();
+          onConfirm();
+        });
+      }
+
+      function moveToTrash(kind, title, data) {
+        if (!Array.isArray(state.trash)) state.trash = [];
+        state.trash.unshift({
+          id: uid('trs'),
+          kind,
+          title,
+          deletedAt: new Date().toLocaleString('en-IN'),
+          data: JSON.parse(JSON.stringify(data))
+        });
+        if (state.trash.length > 50) state.trash.length = 50;
+      }
+
+      function restoreFromTrash(trashId) {
+        const idx = (state.trash || []).findIndex((x) => x.id === trashId);
+        if (idx === -1) return;
+        const entry = state.trash[idx];
+        const d = entry.data;
+        if (entry.kind === 'Bill') {
+          (d.items || []).forEach((it) => {
+            const inv = state.items.find((x) => x.id === it.itemId);
+            if (inv) inv.stock = Math.round((inv.stock - (Number(it.qty) || 0)) * 100) / 100;
+          });
+          state.bills.unshift(d);
+        } else if (entry.kind === 'Purchase') {
+          (d.items || []).forEach((it) => {
+            const inv = state.items.find((x) => x.id === it.itemId);
+            if (inv) inv.stock = Math.round((inv.stock + (Number(it.qty) || 0)) * 100) / 100;
+          });
+          state.purchases.unshift(d);
+        } else if (entry.kind === 'Order') {
+          state.orders.unshift(d);
+        } else if (entry.kind === 'Voucher') {
+          state.vouchers.unshift(d);
+        } else if (entry.kind === 'BOM') {
+          if (!Array.isArray(state.boms)) state.boms = [];
+          state.boms.push(d);
+        }
+        state.trash.splice(idx, 1);
+        saveState();
+        showToast(entry.kind + ' restored!');
+        openTrashModal();
+        render();
+      }
+
+      function openTrashModal() {
+        const list = state.trash || [];
+        openModal('Recycle Bin / Trash (' + list.length + ')', `
+          <div class="space-y-2.5">
+            <div class="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-2">
+              Delete செய்த கடைசி 50 பதிவுகள் இங்கே பாதுகாப்பாக இருக்கும். தேவையானதை <strong>Restore</strong> செய்யலாம்.
+            </div>
+            ${list.length === 0 ? `<div class="text-center text-xs text-slate-400 py-6">Recycle Bin காலியாக உள்ளது</div>` : `
+              <div class="space-y-2 max-h-[55vh] overflow-y-auto">
+                ${list.map((t) => `
+                  <div class="bg-white border border-slate-200 rounded-xl p-2.5 flex items-center justify-between gap-2 text-xs">
+                    <div class="min-w-0">
+                      <div class="flex items-center gap-1.5">
+                        <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-bold text-[10px]">${esc(t.kind)}</span>
+                        <span class="font-bold text-slate-800 truncate">${esc(t.title)}</span>
+                      </div>
+                      <div class="text-[10px] text-slate-400 mt-0.5">Deleted: ${esc(t.deletedAt)}</div>
+                    </div>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      <button type="button" data-trs-restore="${t.id}" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white font-bold text-[11px]">Restore</button>
+                      <button type="button" data-trs-perm="${t.id}" class="px-2 py-1.5 rounded-lg bg-red-50 text-red-600 font-bold text-[11px]">X</button>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+              <button id="trsEmptyBtn" type="button" class="w-full py-2 rounded-lg bg-red-50 text-red-600 border border-red-200 text-xs font-bold">Empty Recycle Bin</button>
+            `}
+          </div>
+        `);
+        document.querySelectorAll('[data-trs-restore]').forEach((b) => b.addEventListener('click', () => restoreFromTrash(b.getAttribute('data-trs-restore'))));
+        document.querySelectorAll('[data-trs-perm]').forEach((b) => b.addEventListener('click', () => {
+          const tid = b.getAttribute('data-trs-perm');
+          state.trash = (state.trash || []).filter((x) => x.id !== tid);
+          saveState();
+          openTrashModal();
+        }));
+        const empBtn = document.getElementById('trsEmptyBtn');
+        if (empBtn) empBtn.addEventListener('click', () => {
+          openConfirmModal('Empty Recycle Bin', 'Recycle Bin-ல் உள்ள அனைத்தையும் நிரந்தரமாக நீக்கவா?', 'Empty All', () => {
+            state.trash = [];
+            saveState();
+            showToast('Recycle Bin cleared');
+            openTrashModal();
+          });
+        });
       }
 
       document.getElementById('modalCloseBtn').addEventListener('click', closeModal);
@@ -1833,11 +1945,17 @@
           openEditBomModal(newBom);
         });
         document.querySelectorAll('[data-bom-del]').forEach((b) => b.addEventListener('click', () => {
-          state.boms = (state.boms || []).filter((x) => x.id !== b.getAttribute('data-bom-del'));
-          saveState();
-          showToast('BOM Deleted');
-          openManageBomsModal();
-          render();
+          const bmid = b.getAttribute('data-bom-del');
+          const bm = (state.boms || []).find((x) => x.id === bmid);
+          if (!bm) return;
+          openConfirmModal('Delete BOM', 'Delete BOM <strong>' + esc(bm.name) + '</strong>? (Trash-ல் சேமிக்கப்படும்)', 'Delete BOM', () => {
+            moveToTrash('BOM', bm.name, bm);
+            state.boms = (state.boms || []).filter((x) => x.id !== bmid);
+            saveState();
+            showToast('BOM moved to Recycle Bin');
+            openManageBomsModal();
+            render();
+          });
         }));
         document.querySelectorAll('[data-bom-edit]').forEach((b) => b.addEventListener('click', () => {
           const bm = (state.boms || []).find((x) => x.id === b.getAttribute('data-bom-edit'));
@@ -1952,9 +2070,17 @@
           navigate('bills');
         }));
         el.querySelectorAll('[data-ord-del]').forEach((b) => b.addEventListener('click', () => {
-          state.orders = state.orders.filter((x) => x.id !== b.getAttribute('data-ord-del'));
-          saveState();
-          render();
+          const oid = b.getAttribute('data-ord-del');
+          const ord = state.orders.find((x) => x.id === oid);
+          if (!ord) return;
+          const p = getPartyById(ord.partyId);
+          openConfirmModal('Delete Order', 'Delete order <strong>' + esc(ord.orderNo) + '</strong> (' + esc(p ? p.name : 'Customer') + ')? (Recycle Bin-ல் சேமிக்கப்படும்)', 'Delete Order', () => {
+            moveToTrash('Order', ord.orderNo + ' • ' + (p ? p.name : 'Customer') + ' • ' + fmt(ord.totalAmount), ord);
+            state.orders = state.orders.filter((x) => x.id !== oid);
+            saveState();
+            showToast('Order moved to Recycle Bin');
+            render();
+          });
         }));
       }
 
@@ -2214,11 +2340,16 @@
 
         el.querySelectorAll('[data-vch-del]').forEach((b) => b.addEventListener('click', () => {
           const vid = b.getAttribute('data-vch-del');
-          state.vouchers = state.vouchers.filter((x) => x.id !== vid);
-          if (editingVoucherId === vid) resetDraftVoucher();
-          saveState();
-          showToast('Voucher Deleted');
-          render();
+          const v = state.vouchers.find((x) => x.id === vid);
+          if (!v) return;
+          openConfirmModal('Delete Voucher', 'Delete <strong>' + esc(v.voucherType) + '</strong> (' + esc(v.categoryOrParty) + ' • ' + fmt(v.amount) + ')? (Recycle Bin-ல் சேமிக்கப்படும்)', 'Delete Voucher', () => {
+            moveToTrash('Voucher', v.voucherType + ' • ' + v.categoryOrParty + ' • ' + fmt(v.amount), v);
+            state.vouchers = state.vouchers.filter((x) => x.id !== vid);
+            if (editingVoucherId === vid) resetDraftVoucher();
+            saveState();
+            showToast('Voucher moved to Recycle Bin');
+            render();
+          });
         }));
 
         el.querySelectorAll('[data-vch-edit]').forEach((b) => b.addEventListener('click', () => {
@@ -2798,8 +2929,9 @@
           <div class="flex items-center justify-between">
             <h2 class="font-bold text-slate-800 text-base">Saved Bills &amp; Purchases</h2>
             <div class="flex gap-1.5">
-              <button id="blNewAsm" type="button" class="text-[11px] font-bold bg-blue-700 text-white px-2.5 py-1.5 rounded-lg">+ Assembling</button>
-              <button id="blNewSrv" type="button" class="text-[11px] font-bold bg-sky-600 text-white px-2.5 py-1.5 rounded-lg">+ Service</button>
+              <button id="blTrashBtn" type="button" class="text-[11px] font-bold bg-slate-100 text-slate-700 px-2 py-1.5 rounded-lg border border-slate-200">Trash (${(state.trash || []).length})</button>
+              <button id="blNewAsm" type="button" class="text-[11px] font-bold bg-blue-700 text-white px-2.5 py-1.5 rounded-lg">+ Asm</button>
+              <button id="blNewSrv" type="button" class="text-[11px] font-bold bg-sky-600 text-white px-2.5 py-1.5 rounded-lg">+ Srv</button>
             </div>
           </div>
 
@@ -2874,6 +3006,7 @@
             }).join('')}
           </div>
         `;
+        document.getElementById('blTrashBtn').addEventListener('click', () => openTrashModal());
         document.getElementById('blNewAsm').addEventListener('click', () => { editingBillId = null; navigate('assembling'); });
         document.getElementById('blNewSrv').addEventListener('click', () => { editingBillId = null; navigate('service'); });
         el.querySelectorAll('[data-edit-bill]').forEach((b) => b.addEventListener('click', () => {
@@ -2889,25 +3022,16 @@
           const bid = b.getAttribute('data-del-bill');
           const bill = state.bills.find((x) => x.id === bid);
           if (!bill) return;
-          openModal('Delete Bill', `
-            <div class="space-y-3 text-xs">
-              <p class="text-slate-700">Delete bill <strong>${esc(bill.billNo)}</strong>? Used spares will be restored to stock.</p>
-              <div class="grid grid-cols-2 gap-2">
-                <button id="cfmDelBillCancel" type="button" class="py-2.5 rounded-xl bg-slate-100 text-slate-700 font-bold">Cancel</button>
-                <button id="cfmDelBillOk" type="button" class="py-2.5 rounded-xl bg-red-600 text-white font-bold">Delete Bill</button>
-              </div>
-            </div>
-          `);
-          document.getElementById('cfmDelBillCancel').addEventListener('click', closeModal);
-          document.getElementById('cfmDelBillOk').addEventListener('click', () => {
+          const p = getPartyById(bill.partyId);
+          openConfirmModal('Delete Bill', 'Delete bill <strong>' + esc(bill.billNo) + '</strong> (' + esc(p ? p.name : 'Customer') + ')? Spares will return to stock &amp; bill moves to Recycle Bin.', 'Delete Bill', () => {
             (bill.items || []).forEach((it) => {
               const inv = state.items.find((x) => x.id === it.itemId);
               if (inv) inv.stock = Math.round((inv.stock + (Number(it.qty) || 0)) * 100) / 100;
             });
+            moveToTrash('Bill', bill.billNo + ' • ' + (p ? p.name : 'Customer') + ' • ' + fmt(bill.totalAmount), bill);
             state.bills = state.bills.filter((x) => x.id !== bid);
             saveState();
-            closeModal();
-            showToast('Bill deleted & stock restored!');
+            showToast('Bill moved to Recycle Bin!');
             render();
           });
         }));
@@ -2915,25 +3039,16 @@
           const pid = b.getAttribute('data-del-pur');
           const pu = state.purchases.find((x) => x.id === pid);
           if (!pu) return;
-          openModal('Delete Purchase', `
-            <div class="space-y-3 text-xs">
-              <p class="text-slate-700">Delete purchase <strong>${esc(pu.invoiceNo)}</strong>? Added stock will be reversed.</p>
-              <div class="grid grid-cols-2 gap-2">
-                <button id="cfmDelPurCancel" type="button" class="py-2.5 rounded-xl bg-slate-100 text-slate-700 font-bold">Cancel</button>
-                <button id="cfmDelPurOk" type="button" class="py-2.5 rounded-xl bg-red-600 text-white font-bold">Delete Purchase</button>
-              </div>
-            </div>
-          `);
-          document.getElementById('cfmDelPurCancel').addEventListener('click', closeModal);
-          document.getElementById('cfmDelPurOk').addEventListener('click', () => {
+          const p = getPartyById(pu.partyId);
+          openConfirmModal('Delete Purchase', 'Delete purchase <strong>' + esc(pu.invoiceNo) + '</strong> (' + esc(p ? p.name : 'Supplier') + ')? Added stock will be reversed &amp; entry moves to Recycle Bin.', 'Delete Purchase', () => {
             (pu.items || []).forEach((it) => {
               const inv = state.items.find((x) => x.id === it.itemId);
               if (inv) inv.stock = Math.round((inv.stock - (Number(it.qty) || 0)) * 100) / 100;
             });
+            moveToTrash('Purchase', pu.invoiceNo + ' • ' + (p ? p.name : 'Supplier') + ' • ' + fmt(pu.totalAmount), pu);
             state.purchases = state.purchases.filter((x) => x.id !== pid);
             saveState();
-            closeModal();
-            showToast('Purchase deleted & stock reversed!');
+            showToast('Purchase moved to Recycle Bin!');
             render();
           });
         }));
@@ -3250,6 +3365,7 @@
               ${state.settings.pinEnabled ? `<button id="setLockNow" type="button" class="w-full py-1.5 rounded-lg bg-blue-900 text-white text-xs font-bold">Lock App Now</button>` : ''}
             </div>
 
+            <button id="setOpenTrashBtn" type="button" class="w-full py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-xs font-bold">Recycle Bin / Trash (${(state.trash || []).length} Deleted Items)</button>
             <button id="setFreshStart" type="button" class="w-full py-2 rounded-lg bg-red-50 text-red-600 border border-red-200 text-xs font-bold">Clear Sample Data (Fresh Start)</button>
           </div>
         `);
@@ -3305,6 +3421,7 @@
         }));
         document.getElementById('setCloudPushBtn').addEventListener('click', () => pushToCloud(false));
         document.getElementById('setCloudPullBtn').addEventListener('click', () => pullFromCloud());
+        document.getElementById('setOpenTrashBtn').addEventListener('click', () => openTrashModal());
         document.getElementById('setCloudLogoutBtn').addEventListener('click', () => {
           if (typeof firebase !== 'undefined' && firebase.auth) {
             closeModal();
