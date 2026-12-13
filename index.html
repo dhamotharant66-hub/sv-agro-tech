@@ -202,6 +202,11 @@
         return 'FY ' + nextStart + '-' + String((nextStart + 1) % 100).padStart(2, '0');
       }
 
+      function getFYStartDate(fyLabel) {
+        const m = String(fyLabel || (state && state.settings && state.settings.currentFY) || getCurrentFYLabel(todayStr())).match(/(\d{4})/);
+        return (m ? m[1] : '2026') + '-04-01';
+      }
+
       function fmt(n) {
         const num = Number(n) || 0;
         return '₹' + num.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -339,9 +344,38 @@
             { id: 'vch_1', date: todayStr(), voucherType: 'Expense', categoryOrParty: 'Transport & Auto', partyId: '', amount: 350, mode: 'Cash', notes: 'Spares pickup auto charge' },
             { id: 'vch_2', date: todayStr(), voucherType: 'LoanTaken', categoryOrParty: 'Ramesh (Hand Loan)', partyId: '', amount: 5000, mode: 'Bank', notes: 'Short term loan' }
           ],
+          assemblies: [],
           trash: [],
           archives: []
         };
+      }
+
+      function normalizeState(parsed) {
+        if (!Array.isArray(parsed.boms)) parsed.boms = getDefaultData().boms;
+        if (!Array.isArray(parsed.trash)) parsed.trash = [];
+        if (!Array.isArray(parsed.assemblies)) parsed.assemblies = [];
+        if (!Array.isArray(parsed.archives)) parsed.archives = [];
+        if (!parsed.settings.currentFY) parsed.settings.currentFY = getCurrentFYLabel(todayStr());
+        if (!parsed.settings._migrated25Valve) {
+          const v25 = (parsed.items || []).find((x) => x.id === 'itm_mxlpd6vj_35q1');
+          if (v25 && v25.stock > 0 && !parsed.assemblies.some((a) => a.readyItemId === v25.id)) {
+            parsed.assemblies.unshift({
+              id: 'asm_legacy_25valve',
+              date: todayStr(),
+              asmNo: 'ASM-001',
+              starterName: v25.name,
+              readyItemId: v25.id,
+              assembleQty: v25.stock,
+              items: [],
+              labourCharge: 0,
+              wiringCharge: 0,
+              unitCost: Number(v25.purchasePrice) || 0,
+              unitSell: Number(v25.sellingPrice) || 0
+            });
+          }
+          parsed.settings._migrated25Valve = true;
+        }
+        return parsed;
       }
 
       function loadState() {
@@ -350,19 +384,7 @@
           if (raw) {
             const parsed = JSON.parse(raw);
             if (parsed && parsed.settings && Array.isArray(parsed.items)) {
-              if (!Array.isArray(parsed.boms)) {
-                parsed.boms = getDefaultData().boms;
-              }
-              if (!Array.isArray(parsed.trash)) {
-                parsed.trash = [];
-              }
-              if (!Array.isArray(parsed.archives)) {
-                parsed.archives = [];
-              }
-              if (!parsed.settings.currentFY) {
-                parsed.settings.currentFY = getCurrentFYLabel(todayStr());
-              }
-              return parsed;
+              return normalizeState(parsed);
             }
           }
         } catch (e) {}
@@ -375,6 +397,7 @@
       let editingBillId = null;
       let editingOrderId = null;
       let editingPurchaseId = null;
+      let editingAssemblyId = null;
       let activeVoucherTab = 'Expense';
 
       let cloudDocRef = null;
@@ -436,7 +459,7 @@
                     try {
                       const parsed = JSON.parse(doc.data().payload);
                       if (parsed && parsed.settings && Array.isArray(parsed.items)) {
-                        state = parsed;
+                        state = normalizeState(parsed);
                         localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
                         localStorage.setItem(STORAGE_KEY + '_ts', String(cloudTs));
                         setCloudPill('Synced', 'bg-emerald-500 text-white');
@@ -586,7 +609,7 @@
           if (doc.exists && doc.data() && doc.data().payload) {
             const parsed = JSON.parse(doc.data().payload);
             if (parsed && parsed.settings && Array.isArray(parsed.items)) {
-              state = parsed;
+              state = normalizeState(parsed);
               localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
               setCloudPill('Synced', 'bg-emerald-500 text-white');
               closeModal();
@@ -688,6 +711,16 @@
           state.orders.unshift(d);
         } else if (entry.kind === 'Voucher') {
           state.vouchers.unshift(d);
+        } else if (entry.kind === 'Assembly') {
+          const aq = Math.max(1, Number(d.assembleQty) || 1);
+          (d.items || []).forEach((it) => {
+            const inv = state.items.find((x) => x.id === it.itemId);
+            if (inv) inv.stock = Math.round((inv.stock - (Number(it.qty) || 0) * aq) * 100) / 100;
+          });
+          const rItm = state.items.find((x) => x.id === d.readyItemId);
+          if (rItm) rItm.stock = Math.round((rItm.stock + aq) * 100) / 100;
+          if (!Array.isArray(state.assemblies)) state.assemblies = [];
+          state.assemblies.unshift(d);
         } else if (entry.kind === 'BOM') {
           if (!Array.isArray(state.boms)) state.boms = [];
           state.boms.push(d);
@@ -941,6 +974,7 @@
         btn.addEventListener('click', () => {
           editingBillId = null;
           editingPurchaseId = null;
+          editingAssemblyId = null;
           navigate(btn.getAttribute('data-nav'));
         });
       });
@@ -1388,10 +1422,10 @@
           assembleQty: 1,
           selectedBomId: '',
           partyId: '',
-          starterType: billType === 'Assembling' ? '5HP 3-Phase DOL Starter' : 'Starter Service',
+          starterType: '',
           motorInfo: '',
           items: [],
-          labourOrServiceCharge: billType === 'Assembling' ? 400 : 300,
+          labourOrServiceCharge: 0,
           wiringFittingCharge: 0,
           cashPaid: 0,
           bankPaid: 0,
@@ -1623,8 +1657,6 @@
         const bilModeAsmBtn = document.getElementById('bilModeAsm');
         if (bilModeAsmBtn) bilModeAsmBtn.addEventListener('click', () => {
           draftBill.billType = 'Assembling';
-          if (draftBill.starterType === 'Starter Service') draftBill.starterType = '5HP 3-Phase DOL Starter';
-          if (draftBill.labourOrServiceCharge === 300) draftBill.labourOrServiceCharge = 400;
           navigate('assembling');
         });
         const bilModeOrdBtn = document.getElementById('bilModeOrd');
@@ -1633,7 +1665,6 @@
         if (bilModeSrvBtn) bilModeSrvBtn.addEventListener('click', () => {
           draftBill.billType = 'Service';
           draftBill.assembleTarget = 'Customer';
-          if (draftBill.labourOrServiceCharge === 400) draftBill.labourOrServiceCharge = 300;
           navigate('service');
         });
         const bilNoEl = document.getElementById('bilNoInput');
@@ -1745,10 +1776,74 @@
         if (bilCashEl) bilCashEl.addEventListener('input', (e) => { draftBill.cashPaid = Number(e.target.value) || 0; refreshBillTotals(); });
         const bilBankEl = document.getElementById('bilBank');
         if (bilBankEl) bilBankEl.addEventListener('input', (e) => { draftBill.bankPaid = Number(e.target.value) || 0; refreshBillTotals(); });
+        function isSameAsExistingBom() {
+          const curItems = draftBill.items.map((it) => it.itemId + ':' + (Number(it.qty) || 1)).sort().join('|');
+          const curLab = Number(draftBill.labourOrServiceCharge) || 0;
+          const curWir = Number(draftBill.wiringFittingCharge) || 0;
+          return (state.boms || []).some((bm) => {
+            const bItems = (bm.items || []).map((bi) => bi.itemId + ':' + (Number(bi.qty) || 1)).sort().join('|');
+            return bItems === curItems && (Number(bm.labourCharge) || 0) === curLab && (Number(bm.wiringCharge) || 0) === curWir;
+          });
+        }
+
+        function maybePromptSaveBom(onProceed) {
+          if (!isAsm || !draftBill.items || draftBill.items.length === 0 || isSameAsExistingBom()) {
+            onProceed();
+            return;
+          }
+          const defName = (draftBill.starterType || '').trim() || ('BOM ' + ((state.boms || []).length + 1));
+          openModal('Save as BOM Template?', `
+            <div class="space-y-3 text-xs">
+              <p class="text-slate-700">இந்த அசெம்பிளி Spares பட்டியலை <strong>BOM Template</strong>-ஆக சேமிக்க வேண்டுமா? (அடுத்த முறை 1 கிளிக்கில் Load செய்யலாம்).</p>
+              <div>
+                <label class="text-[11px] font-semibold text-slate-500">BOM Name</label>
+                <input id="promptBomName" type="text" value="${esc(defName)}" class="w-full mt-0.5 px-2.5 py-2 border border-slate-300 rounded-lg text-xs font-bold" />
+              </div>
+              <div class="grid grid-cols-2 gap-2">
+                <button id="promptBomNo" type="button" class="py-2.5 rounded-xl bg-slate-100 text-slate-700 font-bold">No, Save Only</button>
+                <button id="promptBomYes" type="button" class="py-2.5 rounded-xl bg-blue-700 text-white font-bold">Yes, Save BOM</button>
+              </div>
+            </div>
+          `);
+          document.getElementById('promptBomNo').addEventListener('click', () => {
+            closeModal();
+            onProceed();
+          });
+          document.getElementById('promptBomYes').addEventListener('click', () => {
+            const bName = (document.getElementById('promptBomName').value || '').trim() || defName;
+            if (!Array.isArray(state.boms)) state.boms = [];
+            state.boms.push({
+              id: uid('bom'),
+              name: bName,
+              labourCharge: Number(draftBill.labourOrServiceCharge) || 0,
+              wiringCharge: Number(draftBill.wiringFittingCharge) || 0,
+              items: draftBill.items.map((it) => ({ itemId: it.itemId, qty: Number(it.qty) || 1 }))
+            });
+            showToast('BOM "' + bName + '" saved!');
+            closeModal();
+            onProceed();
+          });
+        }
+
         const saveToStockBtn = document.getElementById('bilSaveToStockBtn');
         if (saveToStockBtn) {
           saveToStockBtn.addEventListener('click', () => {
+            if (!(draftBill.starterType || '').trim()) { showToast('Starter Type / பெயரை எழுதவும்'); document.getElementById('bilStarter')?.focus(); return; }
             if (draftBill.items.length === 0) { showToast('குறைந்தது ஒரு Spare சேர்க்கவும்'); return; }
+            maybePromptSaveBom(() => {
+            if (!Array.isArray(state.assemblies)) state.assemblies = [];
+            if (editingAssemblyId) {
+              const oldAsm = state.assemblies.find((x) => x.id === editingAssemblyId);
+              if (oldAsm) {
+                const oq = Math.max(1, Number(oldAsm.assembleQty) || 1);
+                (oldAsm.items || []).forEach((oi) => {
+                  const inv = state.items.find((x) => x.id === oi.itemId);
+                  if (inv) inv.stock = Math.round((inv.stock + (Number(oi.qty) || 0) * oq) * 100) / 100;
+                });
+                const oldReady = state.items.find((x) => x.id === oldAsm.readyItemId);
+                if (oldReady) oldReady.stock = Math.round((oldReady.stock - oq) * 100) / 100;
+              }
+            }
             const starterName = (draftBill.starterType || '').trim() || 'Assembled Starter';
             const asmQty = Math.max(1, Number(draftBill.assembleQty) || 1);
             draftBill.items.forEach((it) => {
@@ -1765,7 +1860,7 @@
               readyItem.sellingPrice = Math.round(unitSell * 100) / 100;
               readyItem.marginPct = marginPct;
             } else {
-              state.items.push({
+              readyItem = {
                 id: uid('itm'),
                 name: starterName,
                 unit: 'Pcs',
@@ -1773,22 +1868,48 @@
                 marginPct,
                 sellingPrice: Math.round(unitSell * 100) / 100,
                 stock: asmQty
-              });
+              };
+              state.items.push(readyItem);
+            }
+            const asmRec = {
+              id: editingAssemblyId || uid('asm'),
+              date: draftBill.date || todayStr(),
+              asmNo: editingAssemblyId ? ((draftBill.billNo || '').trim() || 'ASM') : ('ASM-' + String(state.assemblies.length + 1).padStart(3, '0')),
+              starterName,
+              readyItemId: readyItem.id,
+              assembleQty: asmQty,
+              items: JSON.parse(JSON.stringify(draftBill.items)),
+              labourCharge: Number(draftBill.labourOrServiceCharge) || 0,
+              wiringCharge: Number(draftBill.wiringFittingCharge) || 0,
+              unitCost: Math.round(unitCost * 100) / 100,
+              unitSell: Math.round(unitSell * 100) / 100
+            };
+            if (editingAssemblyId) {
+              const idx = state.assemblies.findIndex((x) => x.id === editingAssemblyId);
+              if (idx !== -1) state.assemblies[idx] = asmRec;
+              editingAssemblyId = null;
+              showToast('Assembly Updated!');
+            } else {
+              state.assemblies.unshift(asmRec);
+              showToast(asmQty + 'x "' + starterName + '" Ready Stock-ல் சேர்க்கப்பட்டது!');
             }
             saveState();
             draftBill = null;
-            showToast(asmQty + 'x "' + starterName + '" Ready Stock-ல் சேர்க்கப்பட்டது!');
-            navigate('items');
+            navigate('bills');
+            });
           });
         }
 
         const bilSaveBtnEl = document.getElementById('bilSaveBtn');
         if (bilSaveBtnEl) bilSaveBtnEl.addEventListener('click', () => {
+          if (isAsm && !(draftBill.starterType || '').trim()) { showToast('Starter Type எழுதவும்'); document.getElementById('bilStarter')?.focus(); return; }
+          if (!isAsm && !(draftBill.motorInfo || '').trim()) { showToast('Motor / Starter Info எழுதவும்'); document.getElementById('bilStarter')?.focus(); return; }
           if (!draftBill.partyId) { showToast('கஸ்டமரைத் தேர்ந்தெடுக்கவும்'); return; }
           if (draftBill.items.length === 0 && (Number(draftBill.labourOrServiceCharge) || 0) <= 0) {
             showToast('ஸ்பேர்ஸ் அல்லது சர்வீஸ்/லேபர் சார்ஜ் சேர்க்கவும்');
             return;
           }
+          maybePromptSaveBom(() => {
 
           // Reverse old stock if editing
           if (draftBill.id) {
@@ -1835,11 +1956,15 @@
           editingBillId = null;
           showToast('பில் சேமிக்கப்பட்டது! ஸ்டாக் & பேலன்ஸ் அப்டேட் ஆனது.');
           navigate('bills');
+          });
         });
 
         const bilSaveOrderBtnEl = document.getElementById('bilSaveOrderBtn');
         if (bilSaveOrderBtnEl) bilSaveOrderBtnEl.addEventListener('click', () => {
+          if (isAsm && !(draftBill.starterType || '').trim()) { showToast('Starter Type எழுதவும்'); document.getElementById('bilStarter')?.focus(); return; }
+          if (!isAsm && !(draftBill.motorInfo || '').trim()) { showToast('Motor / Starter Info எழுதவும்'); document.getElementById('bilStarter')?.focus(); return; }
           if (!draftBill.partyId) { showToast('கஸ்டமரைத் தேர்ந்தெடுக்கவும்'); return; }
+          maybePromptSaveBom(() => {
           const sp = draftBill.items.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.sellPrice) || 0), 0);
           const ch = Number(draftBill.labourOrServiceCharge) || 0;
           const wr = Number(draftBill.wiringFittingCharge) || 0;
@@ -1873,6 +1998,7 @@
           saveState();
           draftBill = null;
           navigate('orders');
+          });
         });
       }
 
@@ -2003,6 +2129,14 @@
       // ---- CUSTOMER ORDERS VIEW ----
       function renderOrdersView(el) {
         const pending = state.orders.filter((o) => o.status === 'Pending');
+        const sortedOrders = [...state.orders].sort((a, b) => {
+          const ap = a.status === 'Pending' ? 0 : 1;
+          const bp = b.status === 'Pending' ? 0 : 1;
+          if (ap !== bp) return ap - bp;
+          const noCmp = (b.orderNo || '').localeCompare(a.orderNo || '', undefined, { numeric: true, sensitivity: 'base' });
+          if (noCmp !== 0) return noCmp;
+          return (b.date || '').localeCompare(a.date || '');
+        });
         el.innerHTML = `
           <div class="bg-white rounded-xl p-2.5 border border-slate-200 shadow-sm">
             <div class="grid grid-cols-3 gap-1 bg-slate-100 p-1 rounded-xl">
@@ -2015,9 +2149,9 @@
             <h2 class="font-bold text-slate-800 text-base">Customer Orders (${pending.length} Pending)</h2>
             <button id="ordNewBtn" type="button" class="text-xs font-bold bg-emerald-600 text-white px-3 py-1.5 rounded-lg">+ New Order</button>
           </div>
-          ${state.orders.length === 0 ? `<div class="bg-white p-6 rounded-xl text-center text-xs text-slate-400 border border-slate-200">No orders yet</div>` : `
+          ${sortedOrders.length === 0 ? `<div class="bg-white p-6 rounded-xl text-center text-xs text-slate-400 border border-slate-200">No orders yet</div>` : `
             <div class="space-y-2.5">
-              ${state.orders.map((o) => {
+              ${sortedOrders.map((o) => {
                 const p = getPartyById(o.partyId);
                 const adv = (Number(o.advanceCash) || 0) + (Number(o.advanceBank) || 0);
                 return `
@@ -2425,7 +2559,15 @@
           if (activePartyTab === 'Loan') return p.type === 'Loan';
           return true;
         });
-        const filteredParties = byTab.filter((p) => matchesSearch(p.name + ' ' + p.phone + ' ' + p.address, partySearchQuery));
+        const filteredParties = byTab
+          .filter((p) => matchesSearch(p.name + ' ' + p.phone + ' ' + p.address, partySearchQuery))
+          .sort((a, b) => {
+            if (activePartyTab === 'Customer') {
+              const diff = getPartyNetBalance(b.id) - getPartyNetBalance(a.id);
+              if (diff !== 0) return diff;
+            }
+            return (a.name || '').localeCompare(b.name || '');
+          });
         const custCount = state.parties.filter((p) => p.type === 'Customer' || p.type === 'Both').length;
         const suppCount = state.parties.filter((p) => p.type === 'Supplier' || p.type === 'Both').length;
         const loanCount = state.parties.filter((p) => p.type === 'Loan').length;
@@ -2567,7 +2709,7 @@
       // ---- SPARES / ITEMS & EXCEL IMPORT VIEW ----
       let itemSearchQuery = '';
       function renderItemsView(el) {
-        const filteredItems = state.items.filter((it) => matchesSearch(it.name + ' ' + it.unit, itemSearchQuery));
+        const filteredItems = state.items.filter((it) => matchesSearch(it.name + ' ' + it.unit, itemSearchQuery)).sort((a, b) => (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' }));
         el.innerHTML = `
           <div class="flex items-center justify-between gap-2">
             <h2 class="font-bold text-slate-800 text-base">Spares &amp; Price List (${filteredItems.length})</h2>
@@ -2643,6 +2785,33 @@
                 type: 'OUT',
                 qty: q,
                 rate: Number(bi.sellPrice) || 0
+              });
+            }
+          });
+        });
+
+        (state.assemblies || []).forEach((a) => {
+          const aq = Math.max(1, Number(a.assembleQty) || 1);
+          if (a.readyItemId === itemId) {
+            totalIn += aq;
+            rows.push({
+              date: a.date || '',
+              ref: 'Assembled to Stock (' + (a.asmNo || 'ASM') + ')',
+              type: 'IN',
+              qty: aq,
+              rate: Number(a.unitCost) || 0
+            });
+          }
+          (a.items || []).forEach((ai) => {
+            if (ai.itemId === itemId) {
+              const usedQ = (Number(ai.qty) || 0) * aq;
+              totalOut += usedQ;
+              rows.push({
+                date: a.date || '',
+                ref: 'Asm: ' + (a.starterName || 'Starter') + ' (' + (a.asmNo || 'ASM') + ')',
+                type: 'OUT',
+                qty: usedQ,
+                rate: Number(ai.costPrice) || 0
               });
             }
           });
@@ -2811,7 +2980,7 @@
           <button id="pickAddSelectedBtn" type="button" class="w-full py-2.5 rounded-xl bg-blue-700 text-white font-bold text-sm">Add Selected Spares</button>
         `);
         function renderList(q) {
-          const filtered = state.items.filter((x) => matchesSearch(x.name + ' ' + x.unit, q));
+          const filtered = state.items.filter((x) => matchesSearch(x.name + ' ' + x.unit, q)).sort((a, b) => (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' }));
           const listEl = document.getElementById('pickList');
           listEl.innerHTML = filtered.map((it) => {
             const cnt = pickedQty[it.id] || 0;
@@ -3157,6 +3326,25 @@
               `;
             }).join('')}
           </div>
+
+          <div class="space-y-2 pt-2">
+            <div class="text-xs font-bold text-slate-500 uppercase">Assembled to Stock (${(state.assemblies || []).length})</div>
+            ${(state.assemblies || []).length === 0 ? `<div class="text-xs text-slate-400 bg-white p-3 rounded-xl border border-slate-200 text-center">No assemblies to stock yet</div>` : (state.assemblies || []).map((a) => `
+              <div class="bg-white rounded-xl p-3 border border-slate-200 shadow-sm flex items-center justify-between gap-2">
+                <div>
+                  <div class="font-bold text-sm text-slate-800">${esc(a.starterName)} <span class="text-xs text-emerald-700 font-extrabold">(${a.assembleQty}x)</span></div>
+                  <div class="text-[11px] text-slate-500">${esc(a.asmNo)} • ${esc(a.date)} • Cost: ${fmt(a.unitCost)}</div>
+                </div>
+                <div class="text-right space-y-1">
+                  <div class="font-extrabold text-sm text-blue-700">${fmt(a.unitSell)}</div>
+                  <div class="flex items-center justify-end gap-2">
+                    <button type="button" data-edit-asm="${a.id}" class="text-[11px] text-blue-700 font-bold">Edit</button>
+                    <button type="button" data-del-asm="${a.id}" class="text-[11px] text-red-600 font-bold">Delete</button>
+                  </div>
+                </div>
+              </div>
+            `).join('')}
+          </div>
         `;
         document.getElementById('blTrashBtn').addEventListener('click', () => openTrashModal());
         document.getElementById('blNewAsm').addEventListener('click', () => { editingBillId = null; navigate('assembling'); });
@@ -3184,6 +3372,51 @@
             state.bills = state.bills.filter((x) => x.id !== bid);
             saveState();
             showToast('Bill moved to Recycle Bin!');
+            render();
+          });
+        }));
+        el.querySelectorAll('[data-edit-asm]').forEach((b) => b.addEventListener('click', () => {
+          const asm = (state.assemblies || []).find((x) => x.id === b.getAttribute('data-edit-asm'));
+          if (!asm) return;
+          editingBillId = null;
+          editingOrderId = null;
+          editingAssemblyId = asm.id;
+          draftBill = {
+            id: null,
+            date: asm.date,
+            billNo: asm.asmNo,
+            billType: 'Assembling',
+            assembleTarget: 'Stock',
+            assembleQty: asm.assembleQty || 1,
+            selectedBomId: '',
+            partyId: '',
+            starterType: asm.starterName || '',
+            motorInfo: '',
+            items: JSON.parse(JSON.stringify(asm.items || [])),
+            labourOrServiceCharge: asm.labourCharge || 0,
+            wiringFittingCharge: asm.wiringCharge || 0,
+            cashPaid: 0,
+            bankPaid: 0,
+            notes: ''
+          };
+          navigate('assembling');
+        }));
+        el.querySelectorAll('[data-del-asm]').forEach((b) => b.addEventListener('click', () => {
+          const aid = b.getAttribute('data-del-asm');
+          const asm = (state.assemblies || []).find((x) => x.id === aid);
+          if (!asm) return;
+          openConfirmModal('Delete Assembly', 'Delete assembly <strong>' + esc(asm.asmNo) + ' (' + esc(asm.starterName) + ')</strong>? Used spares will return to stock &amp; ready stock will be reduced.', 'Delete Assembly', () => {
+            const aq = Math.max(1, Number(asm.assembleQty) || 1);
+            (asm.items || []).forEach((it) => {
+              const inv = state.items.find((x) => x.id === it.itemId);
+              if (inv) inv.stock = Math.round((inv.stock + (Number(it.qty) || 0) * aq) * 100) / 100;
+            });
+            const rItm = state.items.find((x) => x.id === asm.readyItemId);
+            if (rItm) rItm.stock = Math.round((rItm.stock - aq) * 100) / 100;
+            moveToTrash('Assembly', asm.asmNo + ' • ' + asm.starterName + ' (' + aq + 'x)', asm);
+            state.assemblies = (state.assemblies || []).filter((x) => x.id !== aid);
+            saveState();
+            showToast('Assembly moved to Recycle Bin!');
             render();
           });
         }));
@@ -3481,6 +3714,7 @@
             purchases: JSON.parse(JSON.stringify(state.purchases || [])),
             bills: JSON.parse(JSON.stringify(state.bills || [])),
             orders: (state.orders || []).filter((o) => o.status !== 'Pending'),
+            assemblies: JSON.parse(JSON.stringify(state.assemblies || [])),
             vouchers: JSON.parse(JSON.stringify(state.vouchers || []))
           });
           state.parties.forEach((p) => {
@@ -3493,6 +3727,7 @@
           state.settings.currentFY = nextFY;
           state.bills = [];
           state.purchases = [];
+          state.assemblies = [];
           state.vouchers = [];
           state.trash = [];
           state.orders = (state.orders || []).filter((o) => o.status === 'Pending');
@@ -3510,7 +3745,8 @@
         const ob = Number(p.openingBalance) || 0;
         if (ob !== 0) {
           rows.push({
-            date: '-',
+            isOpening: true,
+            date: getFYStartDate(),
             ref: 'Opening Balance',
             debit: ob > 0 ? ob : 0,
             credit: ob < 0 ? Math.abs(ob) : 0
@@ -3519,7 +3755,8 @@
         const oLoan = Number(p.openingLoanBalance) || 0;
         if (oLoan !== 0) {
           rows.push({
-            date: '-',
+            isOpening: true,
+            date: getFYStartDate(),
             ref: 'Opening Loan (Cr)',
             debit: 0,
             credit: oLoan
@@ -3564,6 +3801,8 @@
           }
         });
 
+        rows.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+
         const net = getPartyNetBalance(partyId);
         const loanBal = getPartyLoanBalance(partyId);
         openModal(p.name + ' — Ledger', `
@@ -3602,7 +3841,7 @@
         const openBal = isCash ? (Number(state.settings.openingCash) || 0) : (Number(state.settings.openingBank) || 0);
         const rows = [];
         if (openBal !== 0) {
-          rows.push({ date: '-', ref: 'Opening ' + modeType, credit: openBal, debit: 0 });
+          rows.push({ isOpening: true, date: getFYStartDate(), ref: 'Opening ' + modeType, credit: openBal, debit: 0 });
         }
         state.bills.forEach((b) => {
           const amt = isCash ? (Number(b.cashPaid) || 0) : (Number(b.bankPaid) || 0);
@@ -3634,6 +3873,8 @@
             }
           }
         });
+
+        rows.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
 
         const totCr = rows.reduce((s, r) => s + r.credit, 0);
         const totDr = rows.reduce((s, r) => s + r.debit, 0);
