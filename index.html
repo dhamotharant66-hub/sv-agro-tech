@@ -844,9 +844,9 @@
             if (v.voucherType === 'PaymentIn') bal -= Number(v.amount) || 0;
             if (v.voucherType === 'PaymentOut') bal += Number(v.amount) || 0;
             if (v.voucherType === 'LabourWithdraw' && v.mode === 'PartyAdjust') bal -= Number(v.amount) || 0;
-            if (v.voucherType === 'PartyTransfer') bal -= Number(v.amount) || 0;
+            if (v.voucherType === 'PartyTransfer' && party.type !== 'Loan') bal -= Number(v.amount) || 0;
           }
-          if (v.voucherType === 'PartyTransfer' && v.toPartyId === partyId) {
+          if (v.voucherType === 'PartyTransfer' && v.toPartyId === partyId && party.type !== 'Loan') {
             bal += Number(v.amount) || 0;
           }
         });
@@ -857,9 +857,14 @@
         const p = getPartyById(partyId);
         let loanBal = p ? (Number(p.openingLoanBalance) || 0) : 0;
         state.vouchers.forEach((v) => {
+          const amt = Number(v.amount) || 0;
           if (v.partyId === partyId) {
-            if (v.voucherType === 'LoanTaken') loanBal += Number(v.amount) || 0;
-            if (v.voucherType === 'LoanRepaid') loanBal -= Number(v.amount) || 0;
+            if (v.voucherType === 'LoanTaken') loanBal += amt;
+            if (v.voucherType === 'LoanRepaid') loanBal -= amt;
+            if (v.voucherType === 'PartyTransfer' && p && p.type === 'Loan') loanBal += amt;
+          }
+          if (v.voucherType === 'PartyTransfer' && v.toPartyId === partyId && p && p.type === 'Loan') {
+            loanBal -= amt;
           }
         });
         return Math.round(loanBal * 100) / 100;
@@ -928,6 +933,11 @@
             if (isBank) bank += amt; else cash += amt;
           } else if (v.voucherType === 'PaymentOut') {
             if (isBank) bank -= amt; else cash -= amt;
+          } else if (v.voucherType === 'PartyTransfer') {
+            const fp = getPartyById(v.partyId);
+            const tp = getPartyById(v.toPartyId);
+            if (fp && fp.type === 'Loan') loanBalance += amt;
+            if (tp && tp.type === 'Loan') loanBalance -= amt;
           } else if (v.voucherType === 'LabourWithdraw') {
             if (v.mode !== 'PartyAdjust') {
               if (isBank) bank -= amt; else cash -= amt;
@@ -1071,6 +1081,7 @@
             <div class="bg-white rounded-xl p-3 border border-slate-200 shadow-sm">
               <div class="text-[11px] font-semibold text-slate-500">To Pay / Loan (Cr)</div>
               <div class="text-lg font-extrabold text-orange-600 mt-0.5">${fmt(t.toPay)}</div>
+              <div class="text-[10px] text-slate-500 mt-0.5">Parties: ${fmt(t.toPayParties)} • Loan: <strong class="text-purple-700">${fmt(t.loanBalance)}</strong></div>
             </div>
           </div>
 
@@ -1924,6 +1935,7 @@
             }
             saveState();
             draftBill = null;
+            activeBillsTab = 'Assembled';
             navigate('bills');
             });
           });
@@ -2594,6 +2606,9 @@
             if (activePartyTab === 'Customer') {
               const diff = getPartyNetBalance(b.id) - getPartyNetBalance(a.id);
               if (diff !== 0) return diff;
+            } else if (activePartyTab === 'Loan') {
+              const diff = getPartyLoanBalance(b.id) - getPartyLoanBalance(a.id);
+              if (diff !== 0) return diff;
             }
             return (a.name || '').localeCompare(b.name || '');
           });
@@ -2611,6 +2626,17 @@
             <button type="button" data-ptab="Loan" class="py-2 rounded-lg text-xs font-bold transition ${activePartyTab === 'Loan' ? 'bg-purple-700 text-white shadow' : 'text-slate-700'}">Loan (${loanCount})</button>
           </div>
           <input id="prtSearchInput" type="text" value="${esc(partySearchQuery)}" placeholder="Search by name, phone, village..." class="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white" />
+          ${activePartyTab === 'Loan' ? (() => {
+            const loanListTotal = Math.round(filteredParties.reduce((s, p) => s + getPartyLoanBalance(p.id), 0) * 100) / 100;
+            const overallLoan = computeTotals().loanBalance;
+            return `<div class="bg-purple-50 border border-purple-200 rounded-xl px-3.5 py-2.5 flex items-center justify-between text-xs">
+              <div>
+                <div class="font-bold text-purple-900">Total Loan (Cr)</div>
+                ${overallLoan !== loanListTotal && !partySearchQuery ? `<div class="text-[10px] text-purple-700">Overall (incl. unlinked): ${fmt(overallLoan)}</div>` : ''}
+              </div>
+              <div class="text-base font-extrabold text-purple-800">${fmt(loanListTotal)} Cr</div>
+            </div>`;
+          })() : ''}
           <div id="prtListGrid" class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
             ${filteredParties.map((p) => {
               const bal = getPartyNetBalance(p.id);
@@ -2738,6 +2764,24 @@
       // ---- SPARES / ITEMS & EXCEL IMPORT VIEW ----
       let itemSearchQuery = '';
       let activeSpareFilter = 'All';
+      function getStockTotals(itemsList) {
+        let totalQty = 0;
+        let costValue = 0;
+        let sellValue = 0;
+        (itemsList || []).forEach((it) => {
+          const st = Number(it.stock) || 0;
+          totalQty += st;
+          costValue += st * (Number(it.purchasePrice) || 0);
+          sellValue += st * (Number(it.sellingPrice) || 0);
+        });
+        return {
+          count: (itemsList || []).length,
+          totalQty: Math.round(totalQty * 100) / 100,
+          costValue: Math.round(costValue * 100) / 100,
+          sellValue: Math.round(sellValue * 100) / 100
+        };
+      }
+
       function renderItemsView(el) {
         const getMin = (it) => (it.minStock != null && it.minStock !== '' ? Number(it.minStock) : 2);
         const allCount = state.items.length;
@@ -2757,6 +2801,23 @@
             <h2 class="font-bold text-slate-800 text-base">Spares &amp; Price List (${filteredItems.length})</h2>
             <button id="itmAddBtn" type="button" class="text-xs font-bold bg-blue-700 text-white px-3 py-1.5 rounded-lg">+ Add Spare</button>
           </div>
+          ${(() => {
+            const stTot = getStockTotals(filteredItems);
+            return `<div class="grid grid-cols-3 gap-2 text-center bg-blue-50 border border-blue-200 rounded-xl p-2.5">
+              <div>
+                <div class="text-[10px] font-semibold text-blue-700">Stock Value (Cost)</div>
+                <div class="text-xs font-extrabold text-blue-900 mt-0.5">${fmt(stTot.costValue)}</div>
+              </div>
+              <div class="border-x border-blue-200">
+                <div class="text-[10px] font-semibold text-emerald-700">Sell Value</div>
+                <div class="text-xs font-extrabold text-emerald-800 mt-0.5">${fmt(stTot.sellValue)}</div>
+              </div>
+              <div>
+                <div class="text-[10px] font-semibold text-slate-600">Total Qty</div>
+                <div class="text-xs font-extrabold text-slate-900 mt-0.5">${stTot.totalQty.toLocaleString('en-IN')}</div>
+              </div>
+            </div>`;
+          })()}
           <div class="grid grid-cols-3 gap-1 bg-slate-200 p-1 rounded-xl">
             <button type="button" data-sfilter="All" class="py-1.5 rounded-lg text-xs font-bold transition ${activeSpareFilter === 'All' ? 'bg-blue-700 text-white shadow' : 'text-slate-700'}">All (${allCount})</button>
             <button type="button" data-sfilter="Negative" class="py-1.5 rounded-lg text-xs font-bold transition ${activeSpareFilter === 'Negative' ? 'bg-red-600 text-white shadow' : 'text-red-700'}">Negative (${negCount})</button>
@@ -3301,20 +3362,36 @@
       }
 
       // ---- SAVED BILLS & PURCHASES (EDIT + WHATSAPP SHARE) ----
+      let activeBillsTab = 'Bills';
       function renderBillsListView(el) {
+        const billsCount = state.bills.length;
+        const asmCount = (state.assemblies || []).length;
+        const purCount = state.purchases.length;
+        const billsTotal = state.bills.reduce((s, b) => s + (Number(b.totalAmount) || 0), 0);
+        const purTotal = state.purchases.reduce((s, pu) => s + (Number(pu.totalAmount) || 0), 0);
+        const asmTotal = (state.assemblies || []).reduce((s, a) => s + ((Number(a.unitCost) || 0) * Math.max(1, Number(a.assembleQty) || 1)), 0);
         el.innerHTML = `
           <div class="flex items-center justify-between">
-            <h2 class="font-bold text-slate-800 text-base">Saved Bills &amp; Purchases</h2>
+            <h2 class="font-bold text-slate-800 text-base">Bills / Assembled / Purchases</h2>
             <div class="flex gap-1.5">
               <button id="blTrashBtn" type="button" class="text-[11px] font-bold bg-slate-100 text-slate-700 px-2 py-1.5 rounded-lg border border-slate-200">Trash (${(state.trash || []).length})</button>
               <button id="blNewAsm" type="button" class="text-[11px] font-bold bg-blue-700 text-white px-2.5 py-1.5 rounded-lg">+ Asm</button>
               <button id="blNewSrv" type="button" class="text-[11px] font-bold bg-sky-600 text-white px-2.5 py-1.5 rounded-lg">+ Srv</button>
             </div>
           </div>
+          <div class="grid grid-cols-3 gap-1 bg-slate-200 p-1 rounded-xl">
+            <button type="button" data-bltab="Bills" class="py-2 rounded-lg text-xs font-bold transition ${activeBillsTab === 'Bills' ? 'bg-blue-700 text-white shadow' : 'text-slate-700'}">Bills (${billsCount})</button>
+            <button type="button" data-bltab="Assembled" class="py-2 rounded-lg text-xs font-bold transition ${activeBillsTab === 'Assembled' ? 'bg-emerald-700 text-white shadow' : 'text-emerald-800'}">Assembled (${asmCount})</button>
+            <button type="button" data-bltab="Purchases" class="py-2 rounded-lg text-xs font-bold transition ${activeBillsTab === 'Purchases' ? 'bg-slate-800 text-white shadow' : 'text-slate-700'}">Purchases (${purCount})</button>
+          </div>
 
+          ${activeBillsTab === 'Bills' ? `
           <div class="space-y-2">
-            <div class="text-xs font-bold text-slate-500 uppercase">Customer Bills (Assembling / Service)</div>
-            ${state.bills.map((b) => {
+            <div class="flex items-center justify-between text-xs font-bold text-slate-500 uppercase px-0.5">
+              <span>Customer Bills (Assembling / Service)</span>
+              <span class="text-blue-700">Total: ${fmt(billsTotal)}</span>
+            </div>
+            ${state.bills.length === 0 ? `<div class="text-xs text-slate-400 bg-white p-4 rounded-xl border border-slate-200 text-center">No customer bills yet</div>` : state.bills.map((b) => {
               const p = getPartyById(b.partyId);
               const pNet = getPartyNetBalance(b.partyId);
               const profit = (Number(b.totalAmount) || 0) - (Number(b.totalCost) || 0);
@@ -3361,9 +3438,15 @@
             }).join('')}
           </div>
 
-          <div class="space-y-2 pt-2">
-            <div class="text-xs font-bold text-slate-500 uppercase">Saved Purchases</div>
-            ${state.purchases.map((pu) => {
+          ` : ''}
+
+          ${activeBillsTab === 'Purchases' ? `
+          <div class="space-y-2">
+            <div class="flex items-center justify-between text-xs font-bold text-slate-500 uppercase px-0.5">
+              <span>Saved Purchases</span>
+              <span class="text-slate-800">Total: ${fmt(purTotal)}</span>
+            </div>
+            ${state.purchases.length === 0 ? `<div class="text-xs text-slate-400 bg-white p-4 rounded-xl border border-slate-200 text-center">No purchases yet</div>` : state.purchases.map((pu) => {
               const p = getPartyById(pu.partyId);
               const pNet = getPartyNetBalance(pu.partyId);
               let purStatus = '';
@@ -3391,8 +3474,14 @@
             }).join('')}
           </div>
 
-          <div class="space-y-2 pt-2">
-            <div class="text-xs font-bold text-slate-500 uppercase">Assembled to Stock (${(state.assemblies || []).length})</div>
+          ` : ''}
+
+          ${activeBillsTab === 'Assembled' ? `
+          <div class="space-y-2">
+            <div class="flex items-center justify-between text-xs font-bold text-slate-500 uppercase px-0.5">
+              <span>Assembled to Stock (${asmCount})</span>
+              <span class="text-emerald-700">Cost: ${fmt(asmTotal)}</span>
+            </div>
             ${(state.assemblies || []).length === 0 ? `<div class="text-xs text-slate-400 bg-white p-3 rounded-xl border border-slate-200 text-center">No assemblies to stock yet</div>` : (state.assemblies || []).map((a) => `
               <div class="bg-white rounded-xl p-3 border border-slate-200 shadow-sm flex items-center justify-between gap-2">
                 <div>
@@ -3409,7 +3498,12 @@
               </div>
             `).join('')}
           </div>
+          ` : ''}
         `;
+        el.querySelectorAll('[data-bltab]').forEach((b) => b.addEventListener('click', () => {
+          activeBillsTab = b.getAttribute('data-bltab');
+          render();
+        }));
         document.getElementById('blTrashBtn').addEventListener('click', () => openTrashModal());
         document.getElementById('blNewAsm').addEventListener('click', () => { editingBillId = null; editingOrderId = null; editingAssemblyId = null; navigate('assembling'); });
         document.getElementById('blNewSrv').addEventListener('click', () => { editingBillId = null; editingOrderId = null; editingAssemblyId = null; navigate('service'); });
@@ -3686,7 +3780,11 @@
             <div class="flex justify-between py-1 border-b border-slate-100"><span>Labour Withdrawn / Available</span><strong>${fmt(r.labourWithdrawn)} / <span class="text-amber-700">${fmt(r.labourAvailable)}</span></strong></div>
             <div class="flex justify-between py-1 border-b border-slate-100"><span>Less: Total Expenses (${r.expenseVouchers.length})</span><strong class="text-red-600">-${fmt(r.totalExpenses)}</strong></div>
             <div class="flex justify-between py-1.5 text-sm font-extrabold"><span>Net Profit</span><span class="text-emerald-700">${fmt(r.netProfit)}</span></div>
-            ${!selArchive ? `<div class="flex justify-between py-1 border-t border-slate-100 text-slate-600"><span>Outstanding Loan Balance</span><strong>${fmt(t.loanBalance)}</strong></div>` : ''}
+            ${!selArchive ? (() => {
+              const stTot = getStockTotals(state.items);
+              return `<div class="flex justify-between py-1 border-t border-slate-100 text-slate-600"><span>Outstanding Loan Balance</span><strong>${fmt(t.loanBalance)}</strong></div>
+              <div class="flex justify-between py-1 border-t border-slate-100 text-blue-800"><span>Total Stock Value (Cost / Sell)</span><strong>${fmt(stTot.costValue)} / ${fmt(stTot.sellValue)}</strong></div>`;
+            })() : ''}
           </div>
 
           <div class="bg-white rounded-xl p-3 border border-slate-200 shadow-sm space-y-2">
@@ -3872,7 +3970,7 @@
         openModal(p.name + ' — Ledger', `
           <div class="text-xs text-slate-600 flex justify-between bg-slate-50 p-2.5 rounded-lg border border-slate-200">
             <span>Phone: <strong>${esc(p.phone)}</strong></span>
-            <span>Net Bal: <strong class="${net >= 0 ? 'text-emerald-700' : 'text-orange-600'}">${fmt(Math.abs(net))} ${net >= 0 ? 'Dr' : 'Cr'}</strong></span>
+            <span>${p.type === 'Loan' ? 'Loan Bal' : 'Net Bal'}: <strong class="${p.type === 'Loan' ? 'text-purple-700' : (net >= 0 ? 'text-emerald-700' : 'text-orange-600')}">${p.type === 'Loan' ? fmt(loanBal) + ' Cr' : fmt(Math.abs(net)) + ' ' + (net >= 0 ? 'Dr' : 'Cr')}</strong></span>
           </div>
           ${loanBal !== 0 ? `<div class="text-xs bg-purple-50 text-purple-800 px-2.5 py-1.5 rounded-lg border border-purple-200 font-bold">Loan Balance: ${fmt(loanBal)}</div>` : ''}
           <div class="overflow-x-auto border border-slate-200 rounded-xl">
